@@ -59,7 +59,7 @@ def get_rdi_lastfit_params(rdi_type:Literal['brdi', 'mrdi', 'pca']) -> dict:
 
 
 
-def get_radial_mask(science_image:np.ndarray, radius_arcsec:float, pixel_scale_arcsec:float = 0.11, coords:list = None) -> np.ndarray:
+def get_radial_mask(science_image:np.ndarray, radius_arcsec:float, pixel2arcsec:float = 0.11, coords:list = None) -> np.ndarray:
     """
     Generate a circular mask for a given radius.
     
@@ -70,7 +70,7 @@ def get_radial_mask(science_image:np.ndarray, radius_arcsec:float, pixel_scale_a
         center of the image, input all zeros.
     radius_arcsec : float
         Radius in arcseconds for the circular mask.
-    pixel_scale_arcsec : float, optional
+    pixel2arcsec : float, optional
         Pixel scale in arcseconds/pixel, by default 0.11. If set to 1, radius_arcsec is interpreted as pixels.
     coords : list, optional
         Coordinates to center the mask on (this disables automatic star finding). Must be a tuple or list of (x_arcsec, y_arcsec), by default None.
@@ -86,12 +86,12 @@ def get_radial_mask(science_image:np.ndarray, radius_arcsec:float, pixel_scale_a
         star_x, star_y = coords
     else:
         try:
-            star_x, star_y = find_star_position(science_image, centered=True, pixel_scale_arcsec=pixel_scale_arcsec)
+            star_x, star_y = find_star_position(science_image, centered=True, pixel2arcsec=pixel2arcsec)
         except:
             Message("Could not find star position. Assuming star is at image center.", "?")
             star_x, star_y = 0, 0
 
-    RR = get_r_arcsec(science_image, pixel_scale_arcsec=pixel_scale_arcsec, star_pos_arcsec=(star_x, star_y))
+    RR = get_r_arcsec(science_image, pixel2arcsec=pixel2arcsec, star_pos_arcsec=(star_x, star_y))
     mask = RR <= radius_arcsec
     return mask
 

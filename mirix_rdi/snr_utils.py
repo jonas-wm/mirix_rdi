@@ -33,7 +33,7 @@ def _get_kernel(psf_or_filter):
     return psf
 
 
-def get_radial_profile(image_array2d:np.ndarray, star_array2d:np.ndarray = None, r_array:np.ndarray = None, aggregate_func=np.std, pixel_scale_arcsec:float = 0.11, stop_at_edge:bool = True, bin_size:float = 1) -> tuple[np.ndarray, np.ndarray]:
+def get_radial_profile(image_array2d:np.ndarray, star_array2d:np.ndarray = None, r_array:np.ndarray = None, aggregate_func=np.std, pixel2arcsec:float = 0.11, stop_at_edge:bool = True, bin_size:float = 1) -> tuple[np.ndarray, np.ndarray]:
     """
     Compute the radial profile of a 2D image array using a specified aggregation function. 
 
@@ -47,12 +47,12 @@ def get_radial_profile(image_array2d:np.ndarray, star_array2d:np.ndarray = None,
         1D array of radial distances bins for the radial profile estimation (in arcseconds). If None, the pixel scale defines the bins (default is None).
     aggregate_func : function, optional
         Function to aggregate pixel values at each radius (default is np.std). Must take a 1D array as input and return a single value. Must be intensive (e.g., np.mean, np.median, np.std, but not something proportional to the number of pixels in the bin).
-    pixel_scale_arcsec : float, optional
+    pixel2arcsec : float, optional
         Pixel scale (in arcseconds/pixel) to convert pixel radii to arcseconds (default is 0.11).
     stop_at_edge : bool, optional
         If True, stops the radial profile at the edge of the image (default is True). Helps avoiding corner effects.
     bin_size : float, optional
-        Size of the radial bins relative to pixel scale. By default 1 (i.e., bins of 1 pixel_scale_arcsec).
+        Size of the radial bins relative to pixel scale. By default 1 (i.e., bins of 1 pixel2arcsec).
 
     Returns
     -------
@@ -61,12 +61,12 @@ def get_radial_profile(image_array2d:np.ndarray, star_array2d:np.ndarray = None,
     """
     # 0. Find star position
     if star_array2d is not None:
-        x, y = find_star_position(star_array2d, centered=True, pixel_scale_arcsec=pixel_scale_arcsec)
+        x, y = find_star_position(star_array2d, centered=True, pixel2arcsec=pixel2arcsec)
     else:
         x, y = 0.0, 0.0  # assume centered
     
     # 1. Get radial distance value for each pixel
-    R = get_r_arcsec(image_array2d, pixel_scale_arcsec=pixel_scale_arcsec, star_pos_arcsec=(x, y))
+    R = get_r_arcsec(image_array2d, pixel2arcsec=pixel2arcsec, star_pos_arcsec=(x, y))
     
     # 2. Sort pixels by radius
     r_flat = R.flatten()
@@ -89,7 +89,7 @@ def get_radial_profile(image_array2d:np.ndarray, star_array2d:np.ndarray = None,
     # 3. Define radial bins
     if r_array is None:
         r_bins = np.arange(
-            pixel_scale_arcsec *1.5 * bin_size, max_r, pixel_scale_arcsec * bin_size # skip first pixels, this is the star,we don't care anyway
+            pixel2arcsec *1.5 * bin_size, max_r, pixel2arcsec * bin_size # skip first pixels, this is the star,we don't care anyway
         )
         r_bins = np.concatenate(([0.0], r_bins))
     else:
@@ -107,7 +107,7 @@ def get_radial_profile(image_array2d:np.ndarray, star_array2d:np.ndarray = None,
     return r_bin_centers, np.array(radial_profile)
 
 
-def get_radial_profile_2D(r_arcsec:np.ndarray, profile_1d:np.ndarray, image_array2d:np.ndarray, pixel_scale_arcsec:float = 0.11) -> tuple[np.ndarray, np.ndarray]:
+def get_radial_profile_2D(r_arcsec:np.ndarray, profile_1d:np.ndarray, image_array2d:np.ndarray, pixel2arcsec:float = 0.11) -> tuple[np.ndarray, np.ndarray]:
     """
     Create a 2D radial profile image from a 1D radial profile. This can be applied to contrast curves.
 
@@ -119,7 +119,7 @@ def get_radial_profile_2D(r_arcsec:np.ndarray, profile_1d:np.ndarray, image_arra
         1D array of profile values corresponding to r_arcsec.
     image_array2d : np.ndarray
         2D image array to define the shape of the output profile.
-    pixel_scale_arcsec : float, optional
+    pixel2arcsec : float, optional
         Pixel scale (in arcseconds/pixel), by default 0.11.
 
     Returns
@@ -128,7 +128,7 @@ def get_radial_profile_2D(r_arcsec:np.ndarray, profile_1d:np.ndarray, image_arra
         2D array with the x,y coordinates (in arcseconds) and the corresponding 2D profile values. Apply flatten() to get 1D arrays.
     """
     # 1. Get the x,y arcsec coordinates
-    XX, YY = get_xy_arcsec(image_array2d, pixel_scale_arcsec=pixel_scale_arcsec, meshgrid=True)
+    XX, YY = get_xy_arcsec(image_array2d, pixel2arcsec=pixel2arcsec, meshgrid=True)
     RR = np.sqrt(XX**2 + YY**2)
     
     # 2. Loop over all pixels and assign value by interpolating the 1D profile (nan if outside range)
@@ -455,7 +455,7 @@ def get_aperture_snr(
     
     # 2. Define aperture kernel
     psf = np.ones((255, 255), dtype=float)
-    RR = get_r_arcsec(psf, pixel_scale_arcsec=1.0)
+    RR = get_r_arcsec(psf, pixel2arcsec=1.0)
     kernel = (RR <= aperture_radius_pixels).astype(float)
     
     signal = fftconvolve(image_array2d, kernel, mode='same')
