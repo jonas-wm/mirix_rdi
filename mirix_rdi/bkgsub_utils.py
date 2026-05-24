@@ -3,10 +3,14 @@ import numpy as np
 from oakley import Message
 from .fft_utils import shift_image, rotate_image, align_image, apply_rdi
 from .plot_utils import get_xy_arcsec
-from typing import Literal
-import pywt
+from .decorators import check_imports
+from oplanet import SFilter, get_star_coords
+import datetime
+from .conversion_utils import convert_jy_to_wm2m, convert_Mjysr_to_jypxl
 
-
+# ----------------------- #
+# !-- Bkg Subtraction --! #
+# ----------------------- #
 
 def remove_background(image_array2d:np.ndarray, radial_percentile = 0.9) -> np.ndarray:
     """
@@ -47,7 +51,11 @@ def remove_background_2dquantiles(image_array2d:np.ndarray, quantile:float = 0.5
     bkg2 =  np.nanquantile(image_array2d, quantile, axis=1)
     bkgsub_image = image_array2d - bkg2[:, np.newaxis]
     return bkgsub_image
-    
+
+
+# -------------------- #
+# !-- Median Stuff --! #
+# -------------------- #
      
 
 def remove_detector_artifacts(reference_image2d:np.ndarray, science_image2d:np.ndarray = None) -> np.ndarray:
@@ -103,23 +111,143 @@ def remove_detector_artifacts(reference_image2d:np.ndarray, science_image2d:np.n
     return reference_image2d - bkg
 
 
+# ------------------------ #
+# !-- JWST backgrounds --! #
+# ------------------------ #
+
+@check_imports("jwst_backgrounds")
+def get_jwst_background(
+    star_name:str,
+    date:str|int,
+    filter:str
+):
+    """
+    Get the background flux at a given location (the location of the star is retrieved)
+    at a given observation date and filter wavelength.
+    
+    Parameters
+    ----------
+    star_name : str
+        Name of the star to get the coordinates for.
+    filter :  str
+        Filter name (str). Must be a valid MIRI filter name.
+    date : str or int
+        Observation date as a string (YYYY-MM-DD) or day of year (int).
+    
+    Returns
+    -------
+    float
+        Total background flux in Jy at the given wavelength and date.
+    """
+
+    # 1. Handle Parameters
+    # 1a. Parse star
+    ra, dec = get_star_coords(star_name)
+    assert ra is not None and dec is not None, f"Could not find coordinates for star '{star_name}'."
+
+    # 1b. Parse wavelength
+    sfilter = SFilter(filter, "JWST")
+    wavelength = sfilter.wl_central
+    
+    # 1c. Parse date
+    if isinstance(date, str):
+        date_obj = datetime.datetime.strptime(date, "%Y-%m-%d")
+        day_of_year = date_obj.timetuple().tm_yday # convert to day of year
+    else:
+        assert isinstance(date, int), "date must be a string (YYYY-MM-DD) or an integer (day of year)."
+        day_of_year = date
+    
+    # 2. Get background
+    from jwst_backgrounds import jbt
+    bkg = jbt.background(
+        ra, dec, wavelength * 1e6 # convert to um
+    )
+    bkg_obs_mask = bkg.bkg_data['calendar'] == day_of_year
+    assert np.any(bkg_obs_mask), f"No background data available for day of year {day_of_year}. The date probably doesn't correspond to an observable date for this target."
+    assert np.sum(bkg_obs_mask) == 1, f"Multiple background data entries found for day of year {day_of_year}. Should not be possible."
+    
+    # 3. Interpolation
+    wave_array = bkg.bkg_data['wave_array']*1e-6
+    total_bg = bkg.bkg_data['total_bg'][bkg_obs_mask, :][0]  # assuming only one matching day
+    total_bg = convert_Mjysr_to_jypxl(total_bg) # convert from MJy/sr to Jy/pxl
+    
+    return sfilter.photometry(
+        wave_array, total_bg, flux_type="nu" # Jy is Fnu
+    )
+
+
+# -------------------------- #
+# !-- Photon Noise Stuff --! #
+# -------------------------- #
+
+
+def get_photon_noise(image_array2d:np.ndarray, filter:str, exposure_time:float) -> np.ndarray:
+    """
+    Estimates photon noise in an image with the filter profile 
+    retireved from the SVO database, for the JWST.
+
+    Parameters
+    ----------
+    image_array2d : np.ndarray
+        2D array representing the image. In Jy (will be converted to W/m2/m internally).
+    filter : str
+        Filter name (str). Must be a valid MIRI filter name.
+    exposure_time : float
+        Exposure time in seconds.
+        
+    Returns
+    -------
+    np.ndarray
+        2D array representing the photon noise in the image, in Jy.
+    """
+
+    # 1. Get filter profile
+    sfilter = SFilter(filter, "JWST")
+
+    # 2. Convert to W/m2/m
+    flux_wm2m = convert_jy_to_wm2m(sfilter.wl_pivot, image_array2d)
+
+    # 3. Get photon count
+    N = sfilter.get_nphotons(
+        flux_wm2m,
+        A = 25.4, # m2, effective JWST collecting area
+        exposure_time=exposure_time
+    )
+
+    # 4. Get photon noise
+    photon_noise = np.sqrt(N)
+    return image_array2d * (photon_noise / N) # convert back to Jy
+
+
 
 if __name__ == "__main__":
     from .psf_utils import get_psf
     from .plot_utils import plot_image2d
+    from oplanet import *
 
-    n_photons = 1e3
-    psf = get_psf("F1500W") * n_photons # ten thousand photons
-    bkg_level = n_photons * 0.01 # 1% of star flux
+    Message.title("Real obs sim")
 
-    image = np.random.poisson(psf + bkg_level)
+    # 1. Simulate the PSF
+    psf = get_psf("F1500W")
+    # 2. Get the flux level
+    flux_jy = get_photometry_jy("LHS 1140", "F1500W")
+    # 3. Get the background flux
+    flux_bkg_jy = get_jwst_background("LHS 1140", "2023-12-01", "F1500W")
+    # 4. Total flux
+    total_flux_jy = psf * flux_jy + flux_bkg_jy
+    # 5. Get noise level for 1 hour
+    photon_noise = get_photon_noise(total_flux_jy, "F1500W", exposure_time=1)
+    # 6. Simulate image
+    image = np.random.normal(total_flux_jy, photon_noise)
+
+    Message.title("Bkg sub test")
     bkgsub_image = remove_background(image)
 
     background_level_estimate = np.median(image - bkgsub_image)
     Message("Estimated background level:").list({
-        "Injected background level": bkg_level,
+        "Injected background level": flux_bkg_jy,
         "Estimated background level": background_level_estimate,
-        "Relative error": (background_level_estimate - bkg_level) / bkg_level
+        "Relative error": (background_level_estimate - flux_bkg_jy) / flux_bkg_jy
     })
 
     import matplotlib.pyplot as plt

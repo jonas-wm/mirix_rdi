@@ -36,58 +36,49 @@ def rad2arcsec(rad):
 # !-- Fluxes --! #
 # -------------- #
 
-def flux_wm2um_to_jy(wavelength, flux_lambda):
+def convert_wm2m_to_jy(wavelength:float, flux_lambda:float) -> float:
     """
-    Converts W/m2/um to Jy.
+    Converts W/m2/m to Jy.
     
     Parameters
     ----------
-    wavelength : float | np.ndarray | u.Quantity
-        The wavelength for which to perform the conversion. Must either be in meter or be a Quantity (conversion will be handeled by astropy)
-    flux_lambda: float | np.ndarray | u.Quantity
-        The flux to convert. Must either be in W/m^2/um or be a Quantity (conversion will be handeled by astropy)
-    
+    wavelength : float
+        The wavelength (in meters) for which to perform the conversion.
+    flux_lambda: float
+        The flux (in W/m^2/m)to convert.
+
     Returns
     -------
-    flux : u.Quantity
+    flux : float
         The flux in Jy.
     """
-    
-    if not isinstance(flux_lambda, u.Quantity):
-        flux_lambda = flux_lambda * u.W / (u.m**2 * u.um)
-    if not isinstance(wavelength, u.Quantity):
-        wavelength = wavelength * u.m
-        
-    flux_jy = flux_lambda.to(u.Jy, equivalencies=u.spectral_density(wavelength))
-    return flux_jy
+    flux_lambda = flux_lambda * u.W / (u.m**2 * u.m)
+    wavelength = wavelength * u.m
+    return flux_lambda.to(u.Jy, equivalencies=u.spectral_density(wavelength)).value
 
-
-def flux_jy_to_wm2um(wavelength, flux_jy) -> u.Quantity:
+def convert_jy_to_wm2m(wavelength:float, flux_jy:float) -> float:
     """
-    Converts Jy to W/m2/um.
+    Converts Jy to W/m2/m.
     
     Parameters
     ----------
-    wavelength : float | np.ndarray | u.Quantity
-        The wavelength for which to perform the conversion. Must either be in meter or be a Quantity (conversion will be handeled by astropy)
-    flux_nu: float | np.ndarray | u.Quantity
-        The flux to convert. Must either be in Jy or be a Quantity (conversion will be handeled by astropy)
-    
+    wavelength : float
+        The wavelength (in meters) for which to perform the conversion.
+    flux_jy: float
+        The flux (in Jy) to convert.
+
     Returns
     -------
-    flux : float | np.ndarray | u.Quantity
-        The flux in Jy. If the input was a Quantity, a Quantity will be returned.
+    flux : float
+        The flux in W/m^2/m.
     """
-    if not isinstance(flux_jy, u.Quantity):
-        flux_jy = flux_jy * u.Jy
-    if not isinstance(wavelength, u.Quantity):
-        wavelength = wavelength * u.m
-        
-    flux_wm2um = flux_jy.to(u.W / (u.m**2 * u.um), equivalencies=u.spectral_density(wavelength))
-    return flux_wm2um
+    flux_jy = flux_jy * u.Jy
+    wavelength = wavelength * u.m
+    return flux_jy.to(u.W / (u.m**2 * u.m), equivalencies=u.spectral_density(wavelength)).value
 
 
-def flux_Mjysr_to_jypxl(flux, pixel_scale_arcsec = 0.11):
+
+def convert_Mjysr_to_jypxl(flux, pixel2arcsec = 0.11):
     """
     Converts MJy/sr to Jy/pxl.
     
@@ -98,7 +89,7 @@ def flux_Mjysr_to_jypxl(flux, pixel_scale_arcsec = 0.11):
     ----------
     flux: float | nd.ndarray
         Flux (or 2D detector image) in MJy/sr (the standard unit for a JWST observation)
-    pixel_scale_arcsec: float
+    pixel2arcsec: float
         How many arcseconds does the width of the pixel represent. Defaults to 0.11 (JWST MIRI)
     
     Returns
@@ -107,7 +98,7 @@ def flux_Mjysr_to_jypxl(flux, pixel_scale_arcsec = 0.11):
         Flux in Jy/pxl.
     """
     converstion_factor = (
-        (pixel_scale_arcsec * np.pi) / (180*3600)
+        (pixel2arcsec * np.pi) / (180*3600)
     )**2 # from MJy / sr to MJy / pixel
     converstion_factor *= 1e6 # from MJy to Jy
     return flux * converstion_factor
@@ -130,13 +121,11 @@ if __name__ == "__main__":
 
     # 2. Test back and forth conversion of fluxes
     wavelength = 10 * u.um
-    flux_lambda = 1e-10 * u.W / (u.m**2 * u.um)
-    flux_jy = flux_wm2um_to_jy(wavelength, flux_lambda)
-    flux_jy_unitless = flux_wm2um_to_jy(wavelength.to(u.m).value, flux_lambda.value)
+    flux_lambda = 1 * u.W / (u.m**2 * u.m)
+    flux_jy = convert_wm2m_to_jy(wavelength.to(u.m).value, flux_lambda.to(u.W / (u.m**2 * u.m)).value)
+    flux_lambda_converted_back = convert_jy_to_wm2m(wavelength.to(u.m).value, flux_jy)
 
     Message("Checking flux conversions...", "#").list({
         "Flux in Jy": flux_jy,
-        "Flux in Jy (unitless)": flux_jy_unitless,
-        "Flux converted back to W/m2/um": flux_jy_to_wm2um(wavelength, flux_jy),
-        "Flux converted back to W/m2/um (unitless)": flux_jy_to_wm2um(wavelength.to(u.m).value, flux_jy_unitless)
+        "Flux converted back to W/m2/um": flux_lambda_converted_back
     })
