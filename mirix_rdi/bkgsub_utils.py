@@ -243,11 +243,19 @@ if __name__ == "__main__":
     Message.title("Bkg sub test")
     bkgsub_image = remove_background(image)
 
+    Message.title("Flux meas test")
+    from .flux_measurement_utils import measure_flux
+    measured_flux = measure_flux(bkgsub_image, "F1500W", center=True)
+
+
     background_level_estimate = np.median(image - bkgsub_image)
     Message("Estimated background level:").list({
         "Injected background level": flux_bkg_jy,
         "Estimated background level": background_level_estimate,
-        "Relative error": (background_level_estimate - flux_bkg_jy) / flux_bkg_jy
+        "Relative error": (background_level_estimate - flux_bkg_jy) / flux_bkg_jy,
+        "Injected flux": flux_jy,
+        "Measured flux": measured_flux,
+        "Relative error on flux": (measured_flux - flux_jy) / flux_jy
     })
 
     import matplotlib.pyplot as plt
