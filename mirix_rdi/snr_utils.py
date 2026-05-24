@@ -361,7 +361,7 @@ def get_detlim_map(
     n_sigmas:int = 5
 ) -> np.ndarray:
     """
-    Calculate the noise map for an image, for SNR calculations. 
+    Calculate the detection limit map for an image, for SNR calculations. 
     
     Parameters
     ----------
@@ -433,7 +433,29 @@ def get_detlim_map(
     detlim_map = n_sigmas * noise_map / convolved_weights
     return detlim_map
     
+def get_detlim_curve(
+    detlim_map: np.ndarray,
+    pixel2arcsec: float = 0.11,
+) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Performs a simple azimutal median to get a 1D detection limit curve.
+
+    Parameters
+    ----------
+    detlim_map : np.ndarray
+        2D array representing the detection limit map of the image. This is the santard deviation of the signal estimator.
     
+    Returns
+    -------
+    tuple[np.ndarray, np.ndarray]
+        radii and corresponding detection limit values.
+    """
+    return get_radial_profile(
+        detlim_map,
+        aggregate_func=np.nanmedian,
+        pixel2arcsec=pixel2arcsec
+    )
+
 
 # -------------------- #
 # !-- Aperture SNR --! #
