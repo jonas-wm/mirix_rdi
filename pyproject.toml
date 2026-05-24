@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=45", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mirix_rdi"
+version = "0.1.0"
+description = "XRDI Toolkit - Tools for direct imaging data analysis"
+readme = "README.md"
+requires-python = ">=3.10"
+
+dependencies = [
+    # General Libraries
+    "numpy",
+    "matplotlib",
+    "pandas",
+    "scipy",
+    "astropy"
+    
+    # Personal Libraries
+    "oakley",
+    "oplanet",
+]
+
+[project.optional-dependancies]
+full = [
+    "jwst",
+    "stpsf",
+    "jwst_backgrounds",
+    "astroquery"
+]
