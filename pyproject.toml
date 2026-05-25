@@ -27,5 +27,6 @@ full = [
     "jwst",
     "stpsf",
     "jwst_backgrounds",
-    "astroquery"
+    "astroquery",
+    "kneed"
 ]
