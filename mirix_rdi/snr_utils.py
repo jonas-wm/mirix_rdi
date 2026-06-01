@@ -433,6 +433,7 @@ def get_detlim_map(
     detlim_map = n_sigmas * noise_map / convolved_weights
     return detlim_map
     
+    
 def get_detlim_curve(
     detlim_map: np.ndarray,
     pixel2arcsec: float = 0.11,

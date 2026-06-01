@@ -16,7 +16,7 @@ import copy
 # --------------------- #
 
 
-def remove_bad_pixel(image_array2d:np.ndarray, threshold:float = 4, generic_filter_kernel_size:int = 5) -> np.ndarray:
+def remove_bad_pixel(image_array2d:np.ndarray, threshold:float = 4, window_size:int = 5) -> np.ndarray:
     """
     Identifies bad pixels and replaces by nan values. Use `fill_nans_image` next to apply RDI or PCA.
     
@@ -26,8 +26,8 @@ def remove_bad_pixel(image_array2d:np.ndarray, threshold:float = 4, generic_filt
         2D array representing the image.
     threshold : float, optional
         Threshold in number of standard deviations to identify bad pixels, by default 4.
-    generic_filter_kernel_size : int, optional
-        Size of the filter kernel, by default 5. This represents the size of the neighborhood used to compute the mean and std (std over all pixels inside square of size x size).
+    window_size : int, optional
+        Size of the window used to compute the mean and std (std over all pixels inside square of size x size), by default 5.
     
     Returns
     -------
@@ -35,18 +35,19 @@ def remove_bad_pixel(image_array2d:np.ndarray, threshold:float = 4, generic_filt
         Image with bad pixels replaced by NaN values.
     """
     assert threshold > 0, "Threshold must be positive!"
-    assert isinstance(generic_filter_kernel_size, int) and generic_filter_kernel_size % 2 == 1, "generic_filter_kernel_size must be an odd integer!"
+    assert isinstance(window_size, int) and window_size % 2 == 1, "window_size must be an odd integer!"
+    assert image_array2d.ndim == 2, "Input image must be a 2D array!"
     
     # 1. Prepare std and mean on neighbours
-    mask = np.ones((generic_filter_kernel_size, generic_filter_kernel_size))
-    center = generic_filter_kernel_size // 2
+    mask = np.ones((window_size, window_size))
+    center = window_size // 2
     mask[center, center] = 0  # Exclude the center pixel from the calculation
     
     # 2. Compute std and mean images
     mean_image = generic_filter(
         image_array2d,
         function=lambda x: np.nanmean(x[mask.flatten().astype(bool)]),
-        size=generic_filter_kernel_size,
+        size=window_size,
         mode='constant',
         cval=np.nan
     )
@@ -54,7 +55,7 @@ def remove_bad_pixel(image_array2d:np.ndarray, threshold:float = 4, generic_filt
     std_image = generic_filter(
         image_array2d,
         function=lambda x: np.nanstd(x[mask.flatten().astype(bool)]),
-        size=generic_filter_kernel_size,
+        size=window_size,
         mode='constant',
         cval=np.nan
     )
@@ -62,62 +63,63 @@ def remove_bad_pixel(image_array2d:np.ndarray, threshold:float = 4, generic_filt
     # 3. Identify bad pixels
     deviation_image = (image_array2d - mean_image) / std_image  
     anomaly_mask = np.abs(deviation_image) > threshold
-    image_array2d = copy.deepcopy(image_array2d)
+    image_array2d = image_array2d.copy() # to avoid modifying the original image
     image_array2d[anomaly_mask] = np.nan
     return image_array2d
 
 
-def fill_nans_image(image_array2d:np.ndarray, method:Literal["nn", "nnmean"] = "nnmean", window_size:int = 5) -> np.ndarray:
+def fill_nans_image(image_array2d:np.ndarray, window_size:int = 5) -> np.ndarray:
     """
     Removes NaN values from a 2D image by applying a generic filter that replaces NaNs with the mean of surrounding pixels.
     
     Parameters
     ----------
     image_array2d : np.ndarray
-        2D array representing the image with potential NaN values.
-    method : Literal, optional
-        Method to fill NaNs, either by taking the value of the nearest neighbor ("nn") or the mean of surrounding pixels ("nnmean"), by default "nnmean".
-    generic_filter_kernel_size : int, optional
-        Size of the filter kernel, by default 7. This represents the size of the neighborhood used to compute the mean (mean over all pixels inside square of size x size).
+        2D array representing the image with potential NaN values. Can actually be any shape, and the last two dimensions
+        will be considered as the 2D image dimensions.
+    window_size : int, optional
+        Size of the window used to compute the mean of surrounding pixels, by default 5.
     """
-    match method:
-        case "nn":
-            nan_msk = np.isnan(image_array2d)
-            distance, indices = distance_transform_edt(nan_msk, return_indices=True)
-            image_2d_filled = copy.deepcopy(image_array2d)
-            image_2d_filled[nan_msk] = image_array2d[tuple(indices[:, nan_msk])]
-            return image_2d_filled
-        case "nnmean":
-            # find all bad pixels (there shouldn't be too many)
-            bad_pixels = np.isnan(image_array2d)
-            # create window_size x window_size masks
-            shifted_images = [
-                np.roll(image_array2d, shift=(i,j))
-                for i in np.arange(-window_size//2, window_size//2 + 1)
-                for j in np.arange(-window_size//2, window_size//2 + 1)
-            ]
-            averaged_image = np.nanmean(shifted_images, axis=0)
-            image_2d_filled = copy.deepcopy(image_array2d)
-            image_2d_filled[bad_pixels] = averaged_image[bad_pixels]
-            return image_2d_filled
+    if window_size % 2 == 0:
+        raise ValueError("window_size must be an odd integer!")
+    half_window = window_size // 2
+    
+    # 1. Find all bad pixels
+    bad_pixels = np.isnan(image_array2d)
+
+    # 2. Shift everyone around
+    shifted_images = [
+        np.roll(image_array2d, shift=(i,j), axis=(-2, -1))
+        for i in range(-half_window, half_window + 1)
+        for j in range(-half_window, half_window + 1)
+    ]
+
+    # 3. Average out
+    averaged_image = np.nanmean(shifted_images, axis=0)
+
+    # 4. Fill bad pixels
+    filled_image = image_array2d.copy()
+    filled_image[bad_pixels] = averaged_image[bad_pixels]
+    return filled_image
 
 # -------------- #
 # !-- Shifts --! #
 # -------------- #
 
-def shift_image(image_array2d:np.ndarray, dx:float, dy:float, no_fft:bool = False) -> np.ndarray:
+def shift_image(image_array2d:np.ndarray, dx:float, dy:float, no_fractional:bool = False) -> np.ndarray:
     """
-    Shift an image by (dx, dy) using Fourier shift theorem, to avoid shape issues related to interpolation.
+    Shift an image by (dx, dy) using cubic spline interpolation, to avoid shape issues related to interpolation.
     
     Parameters
     ----------
     image_array2d : np.ndarray
-        2D array representing the image to be shifted.
+        2D array representing the image to be shifted. Can actually be 3D or more, in which case the last two dimensions
+        will be considered as the 2D image dimensions, and the shift will be applied to each 2D image independently.
     dx : float
             Shift in x direction (pixels).
     dy : float
         Shift in y direction (pixels).
-    no_fft : bool, optional
+    no_fractional : bool, optional
         If True, uses np.roll for integer shifts only (no subpixel accuracy), by default False.
 
     Returns
@@ -125,18 +127,24 @@ def shift_image(image_array2d:np.ndarray, dx:float, dy:float, no_fft:bool = Fals
     np.ndarray
         Shifted image as a 2D array.
     """
+    # 0. Record input shape and make it at most 3d
+    original_shape = image_array2d.shape
+    image_array2d = image_array2d.reshape(-1, *original_shape[-2:]) 
+
     # 1. For the integer part of the shift, use np.roll
     int_dx = int(np.round(dx))
     int_dy = int(np.round(dy))
-    shifted_image = np.roll(image_array2d, shift=(int_dy, int_dx), axis=(0, 1))
-    if no_fft:
+    shifted_image = np.roll(image_array2d, shift=(int_dy, int_dx), axis=(-2, -1))
+    if no_fractional:
         return shifted_image
     
-    # 2. For the fractional part of the shift, use Fourier shift theorem
+    # 2. For the fractional part of the shift, use cubic interpolation
     dx = dx - int_dx
     dy = dy - int_dy
-    
-    shifted_image = shift(shifted_image, shift=(dy, dx), order=3, mode='reflect')
+    shifted_image = shift(shifted_image, shift=(0, dy, dx), order=3, mode='wrap')
+
+    # 3. Reshape back to original shape
+    shifted_image = shifted_image.reshape(original_shape)
 
     return shifted_image
     
@@ -354,7 +362,7 @@ def crop_to(image_array2d: np.ndarray, shape:tuple[int]) -> np.ndarray:
     Parameters
     ----------
     image_array2d : np.ndarray
-        2D array representing the image to be cropped.
+        2D array representing the image to be cropped. Can actually be any shape, and the last two dimensions will be considered as the 2D image dimensions.
     shape : tuple[int]
         Desired shape of the output image (ny, nx). Must be smaller than the input image shape, and respect
         the same parity (even or odd) as the input image shape, for each dimension.
@@ -367,7 +375,7 @@ def crop_to(image_array2d: np.ndarray, shape:tuple[int]) -> np.ndarray:
     if isinstance(shape, int):
         shape = (shape, shape)
 
-    ny, nx = image_array2d.shape
+    ny, nx = image_array2d.shape[-2:]
     sy, sx = shape
 
     assert sy <= ny and sx <= nx
@@ -377,6 +385,7 @@ def crop_to(image_array2d: np.ndarray, shape:tuple[int]) -> np.ndarray:
     hy, hx = sy // 2, sx // 2
 
     return image_array2d[
+        ...,
         cy - hy : cy + hy + (sy % 2),
         cx - hx : cx + hx + (sx % 2)
     ]
