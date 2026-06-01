@@ -608,7 +608,338 @@ class JFits:
         dx, dy = get_optimal_shift(image_array2d, self.data)
         self.shift(dx, dy, no_fractional=no_fractional)
 
+
+    def align2north(
+        self,
+        image_array2d: np.ndarray
+    ) -> np.ndarray:
+        """
+        Rotates the image, assumed to have the same orientation as the present `JFits` object,
+        (for instance residuals) to align with north up, east left, based on the WCS of the present
+        `JFits` object.
+
+        Can be an image of any dimension, only the last two dimensions will be rotated.
+        """
+        from scipy.ndimage import rotate
+
+        # Use a reference pixel near the image center, then measure the local
+        # sky direction of +North in pixel space from the WCS.
+        x0 = (image_array2d.shape[1] - 1) / 2
+        y0 = (image_array2d.shape[0] - 1) / 2
+
+        sky0 = SkyCoord.from_pixel(x0, y0, self.wcs)
+        sky_north = sky0.directional_offset_by(0 * u.deg, 1 * u.arcsec)
+        xN, yN = sky_north.to_pixel(self.wcs)
+
+        north_vec = np.array([xN - x0, yN - y0])
+
+        # Angle between the measured north direction and the positive vertical axis.
+        # Rotating by this angle puts north up and east left.
+        rotation_angle_deg = np.degrees(np.arctan2(north_vec[0], north_vec[1]))
+
+        return rotate(
+            image_array2d,
+            -rotation_angle_deg, # scipy convention
+            reshape=False,
+            order=1,
+            mode='constant',
+            cval=np.nan,
+            prefilter=True,
+            axes=(-2, -1)
+        )
+
+
+    # -------------------------- #
+    # !-- Combine N Collapse --! #
+    # -------------------------- #
+
+    @staticmethod
+    def concatenate_segments(segments:list['JFits'], collapse_if_2d:bool = False) -> 'JFits':
+        """
+        Concatenates multiple segments of the same observation
+        into a single JFits object, by concatenating the data and all the extensions along
+        axis -3 (the integration axis).
+
+        Careful, this will modifiy in place one of the segments.
+
+        Parameters
+        ----------
+        segments: list of JFits
+            The segments to concatenate. Must all correspond to the same observation, and be of the same
+            type (uncal, rate, cal, rateints or calints).
+        collapsed_if_2d: bool
+            If the data is 2D initially, combine segments by averaging instead of concatenating,
+            in order to get as output a 2D image instead of a 3D cube.
+        """
+
+        # 1. Check that all segments correspond to the same observation
+        assert all(seg.unique_observation_id == segments[0].unique_observation_id for seg in segments), "All segments must have the same observation id. Cannot combine them."
+        assert all(seg.type == segments[0].type for seg in segments), "All segments must have the same type (uncal, rate, cal, rateints or calints). Cannot combine them."
+        assert all(seg.ndim == segments[0].ndim for seg in segments), "All segments must have the same number of dimensions. Cannot combine them."
+
+        # 2. Sort segments by their segment index
+        segments = sorted(segments, key=lambda seg: seg.segment_index)
+
+        # 3. Create the result file (a copy of the first segment)
+        result = segments[0].copy()
+        collapse = collapse_if_2d and result.ndim == 2
+        if collapse:
+            integration_counts = np.array([seg.integration_count for seg in segments])
+            weights = integration_counts / np.sum(integration_counts)
+
+        # 4. Concatenate the data and all the extensions along axis -3 (data might be 2, 3 or 4D).
+        data_exts = [
+            ext for ext in ['SCI', 'ERR', 'VAR_POISSON', 'VAR_RNOISE', 'VAR_FLAT', 'DQ']
+            if ext in result.hdul
+        ]
+        for ext in data_exts:
+            arrays_to_concat = [seg._get_data(ext) for seg in segments]
+            if result.ndim == 2:
+                arrays_to_concat = [arr.reshape(1, *arr.shape) for arr in arrays_to_concat]
+            concatenated_array = np.concatenate(arrays_to_concat, axis=-3)
+            result.hdul[ext].data = concatenated_array
+        
+        # 5. Collapse to 2D if needed
+        if collapse:
+            for ext in data_exts:
+                data = result._get_data(ext)
+                if ext == 'SCI':
+                    collapsed_data = np.sum(data * weights.reshape(-1, 1, 1), axis=-3)
+                elif ext == "ERR":
+                    var = data**2
+                    collapsed_var = np.sum(var * weights.reshape(-1, 1, 1)**2, axis=-3)
+                    collapsed_data = np.sqrt(collapsed_var)
+                elif ext == 'DQ':
+                    collapsed_data = np.bitwise_or.reduce(data.astype(np.uint32), axis=-3)
+                else:
+                    collapsed_data = np.sum(data * weights.reshape(-1, 1, 1)**2, axis=-3)
+                result.hdul[ext].data = collapsed_data
+        
+        # 6. Update the header to signify that there aren't mulitple segments anymore.
+        total_nints = sum([jf.hdul['SCI'].data.shape[0] for jf in segments])
+
+        result.hdul[0].header['EXSEGTOT'] = 1
+        result.hdul[0].header['EXSEGNUM'] = 1
+        result.hdul[0].header['INTSTART'] = 1
+        result.hdul[0].header['INTEND'] = total_nints
+
+        return result
     
+
+    def collapsed(
+        self,
+        dim: int = -3
+    ) -> "JFits":
+        """
+        Collapses the data by averaging along the specified dimension (default is -3, the integration axis), and propagating the uncertainties accordingly.
+        Does not modify the original object.
+        """
+        self = self.copy() # avoid modifying the original object
+
+        # check that the dimension to collapse is valid
+        if dim < 0:
+            dim = self.ndim + dim
+        assert 0 <= dim < self.ndim, f"Invalid dimension {dim} for data with {self.ndim} dimensions."
+        # get the number of elements along the dimension to collapse
+        n = self.data.shape[dim]
+
+        for ext in ['SCI', 'ERR', 'VAR_POISSON', 'VAR_RNOISE', 'VAR_FLAT']:
+            if ext in self.hdul:
+                data = self.hdul[ext].data
+                if ext == 'SCI':
+                    # for the data, we simply take the mean
+                    collapsed_data = np.nanmean(data, axis=dim)
+                elif ext == 'ERR':
+                    var = np.nansum(data**2, axis=dim) / n**2 # var of the mean is the sum of the vars divided by n^2
+                    collapsed_data = np.sqrt(var)
+                else:
+                    # for the variance extensions, we sum the variances and divide by n^2
+                    collapsed_data = np.nansum(data, axis=dim) / n**2
+                self.hdul[ext].data = collapsed_data
+                
+        if 'DQ' in self.hdul:
+            self.hdul['DQ'].data = np.bitwise_or.reduce(self.hdul['DQ'].data.astype(np.uint32), axis=dim)
+        
+        return self
+    
+
+    # ------------------------- #
+    # !-- Error Propagation --! #
+    # ------------------------- #
+
+    def __add__(self, other: "JFits") -> "JFits":
+        """
+        Add two JFits objects together while propagating uncertainties.
+        """
+
+        if not isinstance(other, JFits) and other == 0:
+            return self.copy() # adding zero returns a copy of self --> support for sum()
+
+        assert isinstance(other, JFits), "Can only add JFits objects."
+        assert self.data.shape == other.data.shape, "Data shapes must match for addition."
+        result = self.copy()
+        result.data = self.data + other.data
+        result.hdul['ERR'].data = np.sqrt(self.data_error**2 + other.data_error**2)
+        # add all variances as well
+        for ext in ['VAR_POISSON', 'VAR_RNOISE', 'VAR_FLAT']:
+            if ext in self.hdul and ext in other.hdul:
+                result.hdul[ext].data = self.hdul[ext].data + other.hdul[ext].data
+        # combine DQ as well
+        if 'DQ' in self.hdul and 'DQ' in other.hdul:
+            result.hdul['DQ'].data = np.bitwise_or(self.hdul['DQ'].data.astype(np.uint32), other.hdul['DQ'].data.astype(np.uint32))
+        return result
+
+    __radd__ = __add__  # support sum()
+
+    def __mul__(self, scalar: float) -> "JFits":
+        """
+        Multiply JFits data by a scalar while propagating uncertainties.
+        """
+        assert isinstance(scalar, (int, float)), "Can only multiply by a scalar."
+        assert self.data.shape == self.data.shape, "Data shapes must match for multiplication."
+        result = self.copy()
+        result.data = self.data * scalar
+        result.hdul['ERR'].data = self.data_error * abs(scalar)
+        # scale all variances as well
+        for ext in ['VAR_POISSON', 'VAR_RNOISE', 'VAR_FLAT']:
+            if ext in self.hdul:
+                result.hdul[ext].data = self.hdul[ext].data * (scalar ** 2)
+        # DQ doesn't change!
+        return result
+    
+    def __sub__(self, other: "JFits") -> "JFits":
+        """
+        Subtract two JFits objects while propagating uncertainties.
+        """
+        # we use multiplication by -1 and addition
+        return self + (other * -1)
+    
+    def __truediv__(self, scalar: float) -> "JFits":
+        """
+        Divide JFits data by a scalar while propagating uncertainties.
+        """
+        assert isinstance(scalar, (int, float)), "Can only divide by a scalar."
+        assert scalar != 0, "Cannot divide by zero."
+        return self * (1 / scalar)
+    
+    @staticmethod
+    def min(jfits_list: list["JFits"]) -> "JFits":
+        """
+        Returns a JFits object containing the minimum value at each pixel
+        across a list of JFits objects.
+        
+        Uncertainties are propagated by taking the uncertainty from the
+        JFits that provided the minimum value at each pixel.
+        """
+        assert len(jfits_list) > 1, "At least two JFits objects are required."
+        shapes = [jf.data.shape for jf in jfits_list]
+        assert all(s == shapes[0] for s in shapes), "All JFits data must have the same shape."
+        
+        # Stack data arrays
+        data_stack = np.array([jf.data for jf in jfits_list])
+        min_data = np.min(data_stack, axis=0)
+        
+        # Create result JFits
+        result = jfits_list[0].copy()
+        result.data = min_data
+        
+        # Propagate uncertainties
+        for ext in ['ERR', 'VAR_POISSON', 'VAR_RNOISE', 'VAR_FLAT', 'DQ']:
+            if not all(ext in jf.hdul for jf in jfits_list):
+                continue # skip this extension if it's not present in all JFits
+            # iterate over the indices of result
+            for index in np.ndindex(result.data.shape):
+                # Find which JFits had the minimum value at this index
+                for jf in jfits_list:
+                    if jf.data[index] == min_data[index]:
+                        if ext in jf.hdul:
+                            result.hdul[ext].data[index] = jf.hdul[ext].data[index]
+                        break
+            result.hdul[ext].data = result.hdul[ext].data
+    
+    @staticmethod
+    def max(jfits_list: list["JFits"]) -> "JFits":
+        """
+        Returns a JFits object containing the maximum value at each pixel
+        across a list of JFits objects.
+        
+        Uncertainties are propagated by taking the uncertainty from the
+        JFits that provided the maximum value at each pixel.
+
+        Uses minimum function after multiplying by -1.
+        """
+        neg_jfits_list = [jf * -1 for jf in jfits_list]
+        neg_max_jf = JFits.min(neg_jfits_list)
+        return neg_max_jf * -1
+    
+    @staticmethod
+    def mean(jfits_list: list["JFits"]) -> "JFits":
+        """
+        Returns a JFits object containing the mean value at each pixel
+        across a list of JFits objects.
+        
+        Uncertainties are propagated by taking the quadrature sum of
+        uncertainties divided by the number of JFits.
+        """
+        return sum(jfits_list) / len(jfits_list)
+    
+    @staticmethod
+    def median(jfits_list: list["JFits"]) -> "JFits":
+        """
+        Returns a JFits object containing the median value at each pixel
+        across a list of JFits objects.
+        
+        For this, takes the mean and propagates as for the mean, an proceeds to mulitply
+        every uncertainty by sqrt(pi/2) to account for the median vs mean difference.
+        """
+        out = JFits.mean(jfits_list)
+        # correct propagation for errors
+        out.hdul['ERR'].data = out.hdul['ERR'].data * np.sqrt(np.pi / 2)
+        # correct variances as well
+        for ext in ['VAR_POISSON', 'VAR_RNOISE', 'VAR_FLAT']:
+            if ext in out.hdul:
+                out.hdul[ext].data = out.hdul[ext].data * (np.pi / 2)
+                
+        # replace data by median
+        data_stack = np.array([jf.data for jf in jfits_list])
+        out.data = np.median(data_stack, axis=0)
+        return out
+    
+    @staticmethod
+    def apply_rdi(image_jfits:"JFits", reference_jfits:"JFits", mask: np.ndarray = None, allow_intercept:bool = True) -> "JFits":
+        """
+        Apply Reference Differential Imaging (RDI) by subtracting the reference image from the science image. Finds the optimal scaling factor to minimize the residuals.
+        Unlike the standard `apply_rdi` function, this one propagates uncertainties.
+
+        Parameters
+        ----------
+        image_jfits : JFits
+            The science image JFits object.
+        reference_jfits : JFits
+            The reference image JFits object.
+        mask : np.ndarray, optional
+            A boolean mask to define the region for scaling factor calculation. If None, uses the entire image.
+        allow_intercept : bool, optional
+            Whether to allow for a non-zero intercept in the scaling. Default is True.
+
+        Returns
+        -------
+        JFits
+            The residual JFits object after RDI subtraction, with error propagated.
+        """
+        if mask is None:
+            mask = np.ones_like(image_jfits.data, dtype=bool)
+        
+        if allow_intercept:
+            image_jfits = image_jfits.copy()
+            reference_jfits = reference_jfits.copy()
+            image_jfits.data = image_jfits.data - np.mean(image_jfits.data[mask])
+            reference_jfits.data = reference_jfits.data - np.mean(reference_jfits.data[mask])
+        
+        scale_factor = np.sum(image_jfits.data[mask] * reference_jfits.data[mask]) / np.sum(reference_jfits.data[mask]**2)
+        return image_jfits - scale_factor * reference_jfits
+
+
     
     # ---------------- #
     # !-- Wrappers --! #
@@ -771,3 +1102,5 @@ if __name__ == "__main__":
 
     filename_dict = jfits_cal.get_info_from_filename(jfits_cal.nice_filename())
     Message("Filename info", "?").list(filename_dict)
+
+    jfits_rate.display_header()
