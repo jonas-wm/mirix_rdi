@@ -90,7 +90,7 @@ def check_imports(*package_names):
     return check_function(condition)
 
 
-def check_paths(*env_vars):
+def check_paths(*env_vars, check_existence=True):
     """
     Decorator to check if the paths specified in the environment variables are valid before executing the original function.
     A path is considered valid if the environment variable is set and the path exists.
@@ -99,6 +99,9 @@ def check_paths(*env_vars):
     ----------
     env_vars : str
         The names of the environment variables that contain the paths to check.
+    check_existence : bool
+        Whether to check for the existence of the paths. If False, only checks that the environment
+        variables are set. Defaults to True.
 
     Returns
     -------
@@ -112,7 +115,7 @@ def check_paths(*env_vars):
                 Message(f"Environment variable '{cstr(env_var).red()}' is not set. Please set it to a valid path to use this function.", "!")
                 raise RuntimeError(f"Environment variable '{env_var}' is not set. Please set it to a valid path.")
             path = os.environ[env_var]
-            if not os.path.exists(path):
+            if not os.path.exists(path) and check_existence:
                 Message(f"Path specified in environment variable '{cstr(env_var).red()}' does not exist: {cstr(path).yellow()}. Please set it to a valid path to use this function.", "!")
                 raise RuntimeError(f"Path specified in environment variable '{env_var}' does not exist: {path}")
         

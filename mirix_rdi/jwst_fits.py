@@ -8,7 +8,7 @@ from astropy.coordinates import SkyCoord
 import copy
 import numpy as np
 import datetime
-from .decorators import check_imports
+from .decorators import check_imports, check_paths
 from typing import Literal
 
 import oplanet
@@ -24,6 +24,11 @@ class JFits:
     Intended to be used with MIRI, if used with other innstruments, some methods and properties
     might not work.
     """
+    miri_coronagraph_centers = {
+        "F1065C": [ 120.25, 112.03], # x, y relative to bottom left
+        "F1140C": [119.77, 112.16], # x, y relative to bottom left
+        "F1550C": [119.71, 113.28], # x, y relative to bottom left
+    }
 
     def __init__(self, filepath:str):
         """
@@ -38,6 +43,10 @@ class JFits:
         assert os.path.isfile(filepath), f"File {filepath} does not exist."
         self._filepath = filepath
         self.hdul = fits.open(filepath, memmap=False)
+        if "REFOUT" in self.hdul:
+            del self.hdul["REFOUT"] # let's not use this for now
+        if "GROUP" in self.hdul:
+            del self.hdul["GROUP"] # let's not use this for now
 
     def copy(self) -> 'JFits':
         """
@@ -522,6 +531,23 @@ class JFits:
         start, end = self.integration_range
         return end - start + 1
     
+    @property
+    def is_miri_coronagraphy(self) -> bool:
+        """
+        Returns True if the observation is a MIRI coronagraphy observation, False otherwise.
+        """
+        return self.filter.upper() in JFits.miri_coronagraph_centers.keys()
+    
+    @property
+    def original_directory(self) -> list[str]:
+        """
+        Returns the original directories of the file if it has
+        been moved around by `mirix_rdi`.
+        """
+        if not "ORIGDIR" in self.hdul[0].header:
+            return []
+        return self.hdul[0].header["ORIGDIR"].split(",")
+    
 
     # ---------- #
     # !-- ID --! #
@@ -537,8 +563,24 @@ class JFits:
         """
         return self.hdul[0].header['OBS_ID'].strip() + "d" + (str(self.dither_i) if self.dither else '0') + "o" + str(self.observation_number)
     
-    
+    @staticmethod
+    def get_unique_observation_ID(filepath:str) -> str:
+        """
+        For a given filepath, returns the unique observation ID, loaded from the header, without
+        loading the full data.
+        """
+        header = fits.getheader(filepath, ext=0)
+        dither_i = header.get('PATT_NUM', 1) - 1 if header.get('PATTTYPE', 'NONE').strip() != 'NONE' else 0
+        return header['OBS_ID'].strip() + "d" + (str(dither_i) if dither_i else '0') + "o" + str(header['OBSERVTN'])
 
+    @staticmethod
+    def get_segment_number(filepath:str) -> int:
+        """
+        For a given filepath, returns the segment number, loaded from the header, without
+        loading the full data.
+        """
+        header = fits.getheader(filepath, ext=0)
+        return header.get('EXSEGNUM', 1) - 1
 
     # ------------ #
     # !-- Meta --! #
@@ -646,17 +688,48 @@ class JFits:
         Center the star in the image using a 2D gaussian fit.
         """ 
         assert self.ndim == 2, "Centering is only implemented for 2D images."
+
+        if self.is_miri_coronagraphy:
+            # shift by the known offset of the coronagraph center
+            image_center = self.image_center
+            coronagraph_center = np.array(self.miri_coronagraph_centers[self.filter.upper()])
+            dx, dy = coronagraph_center - image_center
+            self.shift(dx, dy, no_fractional=no_fractional)
+            applied_dx, applied_dy = dx, dy if not no_fractional else (int(np.round(dx)), int(np.round(dy)))
+            # replace dictionnary so that center can't be applied twice
+            self.miri_coronagraph_centers[self.filter.upper()] = coronagraph_center - np.array((applied_dx, applied_dy))
+
         from .fft_utils import find_star_position
         dx, dy = find_star_position(self.data, centered = True)
         self.shift(-dx, -dy, no_fractional=no_fractional)
 
-    def align(self, image_array2d:np.ndarray, no_fractional:bool = True):
+    def align(
+        self,
+        image_array2d:np.ndarray,
+        no_fractional:bool = True,
+        max_shift: int = None,
+        auto_initialize:bool = False
+    ):
         """
         Align the star in the image to the star in the provided image.
+
+        Parameters
+        ----------
+        image_array2d: np.ndarray
+            A 2D image to which the present image will be aligned, for optimal RDI.
+        no_fractional: bool
+            If True, only apply the integer part of the shift, and ignore the fractional part.
+        max_shift: int
+            The maximum shift in pixels to apply. If the optimal shift is larger than this, it
+            is set to this value. This is useful to avoid crazy shifts due to bad data or a failed fit.
+        auto_initialize: bool
+            If True, the method will first try to automatically initialize the shift by aligning maximal
+            pixels. This works very well for MIRI Imaging, but not coronagraphy, as it might try
+            to align different blobs of the coronagraphic PSFs.
         """
         assert self.ndim == 2, "Alignement is only implemented for 2D images."
         from .fft_utils import get_optimal_shift
-        dx, dy = get_optimal_shift(image_array2d, self.data)
+        dx, dy = get_optimal_shift(image_array2d, self.data, max_shift=max_shift, auto_initialize=auto_initialize)
         self.shift(dx, dy, no_fractional=no_fractional)
 
 
@@ -705,28 +778,34 @@ class JFits:
     # -------------------------- #
 
     @staticmethod
-    def concatenate_segments(segments:list['JFits'], collapse_if_2d:bool = True) -> 'JFits':
+    def concatenate_segments(segments:list['JFits'], int_dim:int = 0) -> 'JFits':
         """
         Concatenates multiple segments of the same observation
-        into a single JFits object, by concatenating the data and all the extensions along
-        axis -3 (the integration axis).
-
-        Careful, this will modifiy in place one of the segments.
+        into a single JFits object, by concatenating the data and
+        all the extensions along the integration axis (axis 0).
 
         Parameters
         ----------
         segments: list of JFits
             The segments to concatenate. Must all correspond to the same observation, and be of the same
             type (uncal, rate, cal, rateints or calints).
-        collapsed_if_2d: bool
-            If the data is 2D initially, combine segments by averaging instead of concatenating,
-            in order to get as output a 2D image instead of a 3D cube.
+        int_dim: int
+            The dimension of the integration axis. Set to None if the integration
+            dimension has already been collapsed (if you work on cals for instance).
+            If so, one dimension will be added to the data for concatenation, then
+            removed after concatenation by collapsing (averaging) along this dimension,
+            weighted by the number of integrations in each segment.
+        
         """
 
         # 1. Check that all segments correspond to the same observation
         assert all(seg.unique_observation_id == segments[0].unique_observation_id for seg in segments), "All segments must have the same observation id. Cannot combine them."
         assert all(seg.type == segments[0].type for seg in segments), "All segments must have the same type (uncal, rate, cal, rateints or calints). Cannot combine them."
         assert all(seg.ndim == segments[0].ndim for seg in segments), "All segments must have the same number of dimensions. Cannot combine them."
+        if segments[0].ndim == 2:
+            int_dim = None
+        if int_dim is not None and int_dim != 0:
+            raise NotImplementedError("As the number of integrations is not constant between segments, concatenating segments on something other than integration dimension (0 or None) is impossible.")
 
         # 2. Sort segments by their segment index
         segments = sorted(segments, key=lambda seg: seg.segment_index)
@@ -737,39 +816,50 @@ class JFits:
 
         # 3. Create the result file (a copy of the first segment)
         result = segments[0].copy()
-        collapse = collapse_if_2d and result.ndim == 2
-        if collapse:
+        if int_dim is None:
             integration_counts = np.array([seg.integration_count for seg in segments])
             weights = integration_counts / np.sum(integration_counts)
+        
 
-        # 4. Concatenate the data and all the extensions along axis -3 (data might be 2, 3 or 4D).
+        # 4. Concatenate the data and all the extensions along axis 0 (data might be 2, 3 or 4D).
         for ext in list(result.hdul):
             if ext.name in ['PRIMARY', 'ASDF', 'AREA', 'INT_TIMES']:
                 continue # skip non-data extensions
             result._set_data(
                 ext.name,
-                np.concatenate([
-                    seg._get_data(ext.name).reshape(-1, *seg.shape[-2:])
-                    for seg in segments
-                ], axis=-3),
+                np.concatenate(
+                    [
+                        (seg._get_data(ext.name)[None, ...] if int_dim is None else seg._get_data(ext.name))
+                        for seg in segments
+                    ],
+                    axis=(0 if int_dim is None else int_dim)
+                ),
                 _ignore_shape=True
             )
         # 5. If 2D, collapse by averaging
-        if collapse:
+
+        if int_dim is None:
+            if result.ndim == 3:
+                weights = weights.reshape(-1, 1, 1)
+            elif result.ndim == 4:
+                weights = weights.reshape(-1, 1, 1, 1)
+            else:
+                raise ValueError(f"Invalid number of dimensions {result.ndim} for concatenated data. Expected 2, 3 or 4.")
+
             for ext in list(result.hdul):
                 if ext.name in ['PRIMARY', 'ASDF', 'AREA', 'INT_TIMES']:
                     continue # skip non-data extensions
                 data = result._get_data(ext.name)
                 if ext.name == 'SCI':
-                    collapsed_data = np.sum(data * weights.reshape(-1, 1, 1), axis=-3)
+                    collapsed_data = np.sum(data * weights, axis=0)
                 elif ext.name == "ERR":
                     var = data**2
-                    collapsed_var = np.sum(var * weights.reshape(-1, 1, 1)**2, axis=-3)
+                    collapsed_var = np.sum(var * weights**2, axis=0)
                     collapsed_data = np.sqrt(collapsed_var)
                 elif ext.name == 'DQ':
-                    collapsed_data = np.bitwise_or.reduce(data.astype(np.uint32), axis=-3)
+                    collapsed_data = np.bitwise_or.reduce(data.astype(np.uint32), axis=0)
                 elif ext.name.startswith('VAR'):
-                    collapsed_data = np.sum(data * weights.reshape(-1, 1, 1)**2, axis=-3)
+                    collapsed_data = np.sum(data * weights**2, axis=0)
                 else:
                     Message(f"Deleting unknown extension; {cstr((ext.name)):r}", "!")
                     del result.hdul[ext.name]
@@ -792,7 +882,7 @@ class JFits:
 
     def collapsed(
         self,
-        dim: int = -3
+        dim: int = 0
     ) -> "JFits":
         """
         Collapses the data by averaging along the specified dimension (default is -3, the integration axis), and propagating the uncertainties accordingly.
@@ -1090,6 +1180,69 @@ class JFits:
         """
         return oplanet.is_star_alias(self._target, name)
     
+    def stpsf(self) -> np.ndarray:
+        """
+        Returns a synthetic PSF for the observation, to the correct position.
+        """
+        from .psf_utils import get_psf, crop_to
+        psf = get_psf(
+            self.filter,
+            oversample=4 if self.is_miri_coronagraphy else 1, # for coronagraphy, we need a higher oversampling to get the center right
+            downsample_factor=4 if self.is_miri_coronagraphy else 1
+        )
+        # crop to image size
+        shape = self.data.shape[-2:]
+        psf = crop_to(psf, shape=shape)
+        # align
+        if self.ndim == 2:
+            if not self.is_miri_coronagraphy:
+                from .fft_utils import align_image
+                psf = align_image(psf, self.data)
+            else:
+                # do the same centering as for the data
+                image_center = self.image_center
+                coronagraph_center = np.array(self.miri_coronagraph_centers[self.filter.upper()])
+                dx, dy = coronagraph_center - image_center
+                from .fft_utils import shift_image
+                psf = shift_image(psf, dx=dx, dy=dy, no_fractional=False)
+                psf = align_image(psf, self.data, auto_initialize=False)
+        return psf
+
+    
+
+    # ----------------------- #
+    # !-- Context Manager --! #
+    # ----------------------- #
+
+    def psfsub(self):
+        """
+        Returns a context manager that subtracts a synthetic PSF from the data when entering,
+        and adds it back when exiting, so that the original data is not modified outside of
+        the context. This can be useful to perform operations that might be biased by the 
+        presence of the star as the center, such as finding bad pixel.
+        """
+
+        class PSFSubContext:
+            def __init__(self, jfits: "JFits"):
+                self.jfits = jfits
+                self.psf = None
+            
+            def __enter__(self):
+                from .psf_utils import get_psf
+                from .fft_utils import apply_rdi
+
+                psf = self.jfits.stpsf()
+                residuals = apply_rdi(self.jfits.data, psf, allow_intercept=True)
+                subtracted_psf = self.jfits.data - residuals
+                self.psf = subtracted_psf - psf # the part of the PSF that is actually subtracted from the data
+                self.jfits.data -= self.psf # subtract the PSF from the data
+                return self.jfits
+            
+            def __exit__(self, exc_type, exc_val, exc_tb):
+                self.jfits.data += self.psf
+
+        return PSFSubContext(self)
+    
 
     # ---------- #
     # !-- IO --! #
@@ -1125,6 +1278,12 @@ class JFits:
         ])
         return filename
     
+    def save(self, filepath:str):
+        """
+        Saves the fits file to the given filepath.
+        """
+        self.hdul.writeto(filepath, overwrite=True)
+    
     @staticmethod
     def get_info_from_filename(nice_filename:str) -> dict:
         """
@@ -1142,9 +1301,10 @@ class JFits:
         info["pid"] = int(info["pid"])
         return info
     
+    @check_paths("MIRIX_RDI", check_existence=False)
     @staticmethod
     def find_files(
-        folder:str,
+        folder:str = None,
         target_name:str | None = None,
         filter_name:str | None = None,
         pid:int | None = None,
@@ -1160,7 +1320,7 @@ class JFits:
         Parameters
         ----------
         folder: str
-            The folder in which to search for the files.
+            The folder in which to search for the files. Defaults to `os.environ["MIRIX_RDI"]`.
         target_name: str | None
             The name of the target to match. If None, matches all targets.
         filter_name: str | None
@@ -1176,6 +1336,9 @@ class JFits:
         type: Literal["uncal", "rate", "cal", "rateints", "calints", "group"] | None
             The type of the file to match. If None, matches all types.
         """
+        if folder is None:
+            folder = os.environ["MIRIX_RDI"]
+
         assert os.path.isdir(folder), f"Folder {folder} does not exist."
         # 1. List all files in the folder
         all_files = os.listdir(folder)

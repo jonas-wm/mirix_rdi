@@ -392,48 +392,6 @@ def crop_to(image_array2d: np.ndarray, shape:tuple[int]) -> np.ndarray:
 
 
 
-def crop_image(image_array2d:np.ndarray, fov_arcsec:float, pixel2arcsec:float = 0.11, center:tuple = None) -> np.ndarray:
-    """
-    Crop a 2D image to a given field of view (FOV) in arcseconds, centered on the provided center or the image center.
-
-    Parameters
-    ----------
-    image_array2d : np.ndarray
-        2D array representing the image to be cropped.
-    fov_arcsec : float
-        Desired field of view in arcseconds.
-    pixel2arcsec : float, optional
-        Pixel scale in arcseconds per pixel, by default 0.11. If set to 1, then fov is in pixels.
-    center : tuple, optional
-        (x, y) coordinates of the center in pixels (not in arcseconds, even if pixel2arcsec is set, and these coordinates are not relative to the center of the image). If None, uses the center of the image, by default None.
-
-    Returns
-    -------
-    np.ndarray
-        Cropped image as a 2D array.
-    """
-    fov_pxl = fov_arcsec / pixel2arcsec
-    
-    if center is None:
-        y0, x0 = (np.array(image_array2d.shape) - 1) / 2 # if integer: at the center of the pixel. if half-integer: between pixels.
-    else:
-        x0, y0 = center
-    
-    # deduce the fov in pixels
-    x_pixel_max = np.ceil(x0 + fov_pxl / 2).astype(int)
-    x_pixel_min = np.floor(x0 - fov_pxl / 2).astype(int)
-    y_pixel_max = np.ceil(y0 + fov_pxl / 2).astype(int)
-    y_pixel_min = np.floor(y0 - fov_pxl / 2).astype(int)
-
-    # make sure that we are not out of bounds
-    x_pixel_min = max(0, x_pixel_min)
-    y_pixel_min = max(0, y_pixel_min)
-    x_pixel_max = min(image_array2d.shape[1], x_pixel_max)  
-    y_pixel_max = min(image_array2d.shape[0], y_pixel_max)
-    
-    return image_array2d[y_pixel_min:y_pixel_max, x_pixel_min:x_pixel_max]
-
-
 
 # --------------- #
 # !-- Kernels --! #
