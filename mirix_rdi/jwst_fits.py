@@ -52,12 +52,44 @@ class JFits:
         """
         Loads the data from the specified extension. If the extension is not present, returns an array of NaNs
         with the same shape as the data in the primary extension.
+        However, if the extension is DQ and is not present, an array of zeros is
+        returned instead (meaning not flagged).
         """
-        if ext not in self.hdul:
+        assert isinstance(ext, str), f"Extension name must be a string, got {type(ext)}"
+        if ext=="DQ":
+            if not ext in self.hdul:
+                return np.zeros_like(self.data, dtype=np.uint32)
+            else:
+                # fill nans with zeros
+                # might be dangerous, idk, let's do it this way for now
+                return np.where(np.isnan(self.hdul[ext].data), 0, self.hdul[ext].data).astype(np.uint32)
+
+        if not ext in self.hdul:
             return np.full_like(self.data, np.nan)
         return self.hdul[ext].data
     
-    def apply(self, func, data_exts:list[str]) -> None:
+    def _set_data(self, ext:str, new_data:np.ndarray, _ignore_shape:bool=False) -> None:
+        """
+        Sets the data of the specified extension to the new data. If the extension
+        is not present, does nothing.
+        """
+        assert isinstance(ext, str), f"Extension name must be a string, got {type(ext)}"
+        assert isinstance(new_data, np.ndarray), f"New data must be a numpy array, got {type(new_data)}"
+        if not ext in self.hdul:
+            return # extension not present, do nothing
+        if not _ignore_shape:
+            assert new_data.shape == self.data.shape, f"New data shape {new_data.shape} does not match original data shape {self.data.shape}."
+        
+        self.hdul[ext].data = new_data
+
+
+    def apply(
+        self,
+        func,
+        on_extensions:list[str]=None,
+        skip_extensions:list[str]=['PRIMARY', 'ASDF', 'AREA', 'INT_TIMES'],
+        ignore_shape:bool=False
+    ) -> None:
         """
         In place modification of the data present in the specified extensions, by applying
         a given function to them.
@@ -65,21 +97,37 @@ class JFits:
         Parameters
         ----------
         func: function
-            The function to apply to the data. Must take a numpy array as input and return a numpy array of the same shape.
-        data_exts: list of str
-            The extensions to which the function should be applied. By default, it applies to the main data and the error and variance extensions.
-        """
-        for ext in data_exts:
-            if ext in self.hdul:
-                try:
-                    new_data = func(self.hdul[ext].data)
-                    assert new_data.shape == self.hdul[ext].data.shape, f"Function output shape {new_data.shape} does not match original data shape {self.hdul[ext].data.shape} for extension {ext}."
-                    self.hdul[ext].data = new_data
-                except Exception as e:
-                    Message(f"Error applying function to extension {cstr(ext):r}: {cstr(e):r}", "!")
-            else:
-                Message(f"Extension {cstr(ext):r} not found in the fits file, skipping.", "!")
+            The function to apply to the data. Must take a numpy array as input and return a
+            numpy array of the same shape. 
+        on_extensions: list[str]
+            The extensions on which to apply the function. If None, applies to all data
+            extensions.
+        skip_extensions: list[str]
+            The extensions to skip when applying the function. If None, applies to all
+            data extensions.
+        ignore_shape: bool
+            This is a safeguard to prevent accidentally changing the shape of the data.
+            Deactivate if you wish to apply a function that changes the shape of the data
+            (set to True).
     
+        Notes
+        -----
+        If a non-existing extension is specified, it is skipped by the `apply` method.
+
+        `on_extensions` and `skip_extensions` are applied in order: if an extension is
+        present in both lists, it is first selected by `on_extensions`, then skipped
+        by `skip_extensions`, so the function is not applied to it.
+        
+        """
+        for ext in list(self.hdul):
+            if on_extensions is not None and ext.name not in on_extensions:
+                continue
+            if skip_extensions is not None and ext.name in skip_extensions:
+                continue
+
+            new_data = func(self._get_data(ext.name))
+            self._set_data(ext.name, new_data, _ignore_shape=ignore_shape)
+
 
     # --------------- #
     # !-- Display --! #
@@ -92,7 +140,7 @@ class JFits:
         # 0. Initialize container
         headers = {} # ext_name: {header_key: header_string}
         # 1. Iterate over all extensions, and print the header of each extension
-        for ext in self.hdul:
+        for ext in list(self.hdul):
             _header = ext.header
             _header_dict = {}
             # 2. Add each card to the header dict
@@ -164,35 +212,50 @@ class JFits:
             "Nice Filename": self.nice_filename()
         })
 
+    def info(self) -> None:
+        """
+        Displays the HDU list of the fits file.
+        """
+        info_dict = {}
+        for ext in list(self.hdul):
+            info_string = f"{cstr(type(self.hdul[ext]).__name__):g} --> "
+            data = self.hdul[ext].data
+            if data is None:
+                info_string += "(/)"
+            else:
+                # count how many nans
+                try:
+                    n_nans = np.isnan(data).sum()
+                    n_tot = data.size
+                    n_nans_string = f"<{n_nans}/{n_tot} NaNs>"
+                except TypeError:
+                    n_nans_string = ""
+
+                info_string += f"{data.shape} [{data.dtype}] {n_nans_string}"
+            info_dict[ext.name] = info_string
+
+
+        Message(f"JFits[{cstr(self.target):c}|{self.observation_number}|{self.observation_date}]", "?").list(info_dict)
+        
+
     # ------------ #
     # !-- Data --! #
     # ------------ #
     
     @property
-    def data(self) -> np.ndarray:
-        """Return the data of the first extension."""
-        return self.hdul['SCI'].data
+    def data(self) -> np.ndarray: return self._get_data('SCI')
     
     @data.setter
-    def data(self, new_data:np.ndarray) -> None:
-        assert new_data.shape == self.data.shape, f"New data shape {new_data.shape} does not match original data shape {self.data.shape}."
-        self.hdul['SCI'].data = new_data
+    def data(self, new_data:np.ndarray) -> None: return self._set_data('SCI', new_data)
     
     @property
-    def shape(self) -> tuple[int]:
-        return self.data.shape
+    def shape(self) -> tuple[int]: return self.data.shape
 
     @property 
-    def ndim(self) -> int:
-        return self.data.ndim
+    def ndim(self) -> int: return self.data.ndim
     
     @property
-    def error(self) -> np.ndarray:
-        """
-        Returns, if it exists, the error array of the data, built by the JWST data reduction pipeline.
-        This extension is only available for CAL and CALINTS files.
-        """
-        return self._get_data('ERR')
+    def error(self) -> np.ndarray: return self._get_data('ERR')
     
 
     # -------------- #
@@ -200,30 +263,16 @@ class JFits:
     # -------------- #
 
     @property
-    def var_read(self) -> np.ndarray:
-        """
-        Returns, if it exists, the read noise variance array of the data, built by the JWST data reduction pipeline.
-        This extension is only available for CAL and CALINTS files.
-        """
-        return self._get_data('VAR_RNOISE')
+    def var_read(self) -> np.ndarray: return self._get_data('VAR_RNOISE')
     
     @property
-    def var_poisson(self) -> np.ndarray:
-        """
-        Returns, if it exists, the variance due to the photon noise (which follows
-        a poisson distribution) of the data. This extension is only available for CAL and CALINTS files.
-        """
-        return self._get_data('VAR_POISSON')
+    def var_poisson(self) -> np.ndarray: return self._get_data('VAR_POISSON')
     
     @property
-    def var_flat(self) -> np.ndarray:
-        """
-        Returns, if it exists, the variance due to the flat fielding of the data. This extension is only available for CAL and CALINTS files.
-        """
-        return self._get_data('VAR_FLAT')
+    def var_flat(self) -> np.ndarray: return self._get_data('VAR_FLAT')
 
     @property
-    def noise(self) -> np.ndarray: return self.error # OMG thats ugly python
+    def noise(self) -> np.ndarray: return self.error
     
     @property
     def photon_noise(self) -> np.ndarray: return self.var_poisson
@@ -234,15 +283,15 @@ class JFits:
     @property
     def flat_noise(self) -> np.ndarray: return self.var_flat
 
+    @property
+    def dq(self) -> np.ndarray: return self._get_data('DQ')
 
     # -------------- #
     # !-- Header --! #
     # -------------- #
 
     @property
-    def header(self) -> str:
-        """Return the primary header of the FITS file."""
-        return self.hdul[0].header
+    def header(self) -> str: return self.hdul[0].header
     
     @property
     def type(self) -> str:
@@ -523,8 +572,8 @@ class JFits:
         assert "mjy" in self.unit.lower(), f"Data is not in 'MJy/sr', cannot convert to Jy/pixel. Current unit: {self.unit}"
 
         from .conversion_utils import convert_Mjysr_to_jypxl
-        self.apply(convert_Mjysr_to_jypxl, data_exts=['SCI', 'ERR', 'VAR_POISSON', 'VAR_RNOISE', 'VAR_FLAT'])
-        self.apply(convert_Mjysr_to_jypxl, data_exts=['VAR_POISSON', 'VAR_RNOISE', 'VAR_FLAT']) # all are var -> need to apply a second time
+        self.apply(convert_Mjysr_to_jypxl, on_extensions=['SCI', 'ERR', 'VAR_POISSON', 'VAR_RNOISE', 'VAR_FLAT'])
+        self.apply(convert_Mjysr_to_jypxl, on_extensions=['VAR_POISSON', 'VAR_RNOISE', 'VAR_FLAT']) # all are var -> need to apply a second time
         self.hdul[1].header['BUNIT'] = 'Jy/pixel'
     
     @check_imports("jwst")
@@ -537,10 +586,10 @@ class JFits:
         """
         from jwst.datamodels import dqflags
         bad_flags = np.bitwise_or.reduce([dqflags.pixel[flag_name] for flag_name in flags])
-        bad_pixels_mask = (self.data_quality & bad_flags) != 0
+        bad_pixels_mask = (self.dq & bad_flags) != 0
         self.apply(
             lambda data: np.where(bad_pixels_mask, np.nan, data),
-            data_exts=['SCI', 'ERR', 'VAR_POISSON', 'VAR_RNOISE', 'VAR_FLAT']
+            on_extensions=['SCI', 'ERR', 'VAR_POISSON', 'VAR_RNOISE', 'VAR_FLAT']
         )
 
     def fill_nans(self):
@@ -548,7 +597,7 @@ class JFits:
         from .fft_utils import fill_nans_image
         self.apply(
             fill_nans_image,
-            data_exts=['SCI', 'ERR', 'VAR_POISSON', 'VAR_RNOISE', 'VAR_FLAT']
+            on_extensions=['SCI', 'ERR', 'VAR_POISSON', 'VAR_RNOISE', 'VAR_FLAT']
         )
     
     def remove_bad_pixels(self):
@@ -559,7 +608,7 @@ class JFits:
         bad_pixels_mask = np.isnan(self.data)
         self.apply(
             lambda data: np.where(bad_pixels_mask, np.nan, data),
-            data_exts=['SCI', 'ERR', 'VAR_POISSON', 'VAR_RNOISE', 'VAR_FLAT']
+            on_extensions=['SCI', 'ERR', 'VAR_POISSON', 'VAR_RNOISE', 'VAR_FLAT']
         )
 
     def crop_to(self, shape:tuple[int, int]):
@@ -568,8 +617,8 @@ class JFits:
         """
         from .fft_utils import crop_to
         self.apply(
-            lambda data: crop_to(data, shape=shape),
-            data_exts=['SCI', 'ERR', 'VAR_POISSON', 'VAR_RNOISE', 'VAR_FLAT', 'DQ']
+            lambda data: crop_to(data, shape=shape), # apply to all
+            ignore_shape=True # because the shape will change after cropping
         )
 
     def shift(self, dx:float, dy: float, no_fractional:bool = False):
@@ -584,10 +633,12 @@ class JFits:
         no_fractional: bool
             If True, only apply the integer part of the shift, and ignore the fractional part.
         """
+        if not no_fractional:
+            if 'DQ' in self.hdul:
+                del self.hdul['DQ'] # after interpolation, data quality no longer makes sense.
         from .fft_utils import shift_image
         self.apply(
             lambda data: shift_image(data, dx=dx, dy=dy, no_fractional = no_fractional),
-            data_exts=['SCI', 'ERR', 'VAR_POISSON', 'VAR_RNOISE', 'VAR_FLAT', 'DQ']
         )
 
     def center(self, no_fractional:bool = True):
@@ -654,7 +705,7 @@ class JFits:
     # -------------------------- #
 
     @staticmethod
-    def concatenate_segments(segments:list['JFits'], collapse_if_2d:bool = False) -> 'JFits':
+    def concatenate_segments(segments:list['JFits'], collapse_if_2d:bool = True) -> 'JFits':
         """
         Concatenates multiple segments of the same observation
         into a single JFits object, by concatenating the data and all the extensions along
@@ -679,6 +730,10 @@ class JFits:
 
         # 2. Sort segments by their segment index
         segments = sorted(segments, key=lambda seg: seg.segment_index)
+        # check that all segments are present
+        expected_indices = list(range(segments[0].n_segments))
+        actual_indices = [seg.segment_index for seg in segments]
+        assert expected_indices == actual_indices, f"Segments are missing or duplicated. Expected segment indices: {expected_indices}, actual segment indices: {actual_indices}. Cannot combine them."
 
         # 3. Create the result file (a copy of the first segment)
         result = segments[0].copy()
@@ -688,35 +743,44 @@ class JFits:
             weights = integration_counts / np.sum(integration_counts)
 
         # 4. Concatenate the data and all the extensions along axis -3 (data might be 2, 3 or 4D).
-        data_exts = [
-            ext for ext in ['SCI', 'ERR', 'VAR_POISSON', 'VAR_RNOISE', 'VAR_FLAT', 'DQ']
-            if ext in result.hdul
-        ]
-        for ext in data_exts:
-            arrays_to_concat = [seg._get_data(ext) for seg in segments]
-            if result.ndim == 2:
-                arrays_to_concat = [arr.reshape(1, *arr.shape) for arr in arrays_to_concat]
-            concatenated_array = np.concatenate(arrays_to_concat, axis=-3)
-            result.hdul[ext].data = concatenated_array
-        
-        # 5. Collapse to 2D if needed
+        for ext in list(result.hdul):
+            if ext.name in ['PRIMARY', 'ASDF', 'AREA', 'INT_TIMES']:
+                continue # skip non-data extensions
+            result._set_data(
+                ext.name,
+                np.concatenate([
+                    seg._get_data(ext.name).reshape(-1, *seg.shape[-2:])
+                    for seg in segments
+                ], axis=-3),
+                _ignore_shape=True
+            )
+        # 5. If 2D, collapse by averaging
         if collapse:
-            for ext in data_exts:
-                data = result._get_data(ext)
-                if ext == 'SCI':
+            for ext in list(result.hdul):
+                if ext.name in ['PRIMARY', 'ASDF', 'AREA', 'INT_TIMES']:
+                    continue # skip non-data extensions
+                data = result._get_data(ext.name)
+                if ext.name == 'SCI':
                     collapsed_data = np.sum(data * weights.reshape(-1, 1, 1), axis=-3)
-                elif ext == "ERR":
+                elif ext.name == "ERR":
                     var = data**2
                     collapsed_var = np.sum(var * weights.reshape(-1, 1, 1)**2, axis=-3)
                     collapsed_data = np.sqrt(collapsed_var)
-                elif ext == 'DQ':
+                elif ext.name == 'DQ':
                     collapsed_data = np.bitwise_or.reduce(data.astype(np.uint32), axis=-3)
-                else:
+                elif ext.name.startswith('VAR'):
                     collapsed_data = np.sum(data * weights.reshape(-1, 1, 1)**2, axis=-3)
-                result.hdul[ext].data = collapsed_data
-        
+                else:
+                    Message(f"Deleting unknown extension; {cstr((ext.name)):r}", "!")
+                    del result.hdul[ext.name]
+                    collapsed_data = None
+                    # these extension are unknown to JFits, drop them
+                    # assume mean
+                if collapsed_data is not None:
+                    result._set_data(ext.name, collapsed_data, _ignore_shape=True)
+
         # 6. Update the header to signify that there aren't mulitple segments anymore.
-        total_nints = sum([jf.hdul['SCI'].data.shape[0] for jf in segments])
+        total_nints = sum([jf.integration_count for jf in segments])
 
         result.hdul[0].header['EXSEGTOT'] = 1
         result.hdul[0].header['EXSEGNUM'] = 1
@@ -733,33 +797,56 @@ class JFits:
         """
         Collapses the data by averaging along the specified dimension (default is -3, the integration axis), and propagating the uncertainties accordingly.
         Does not modify the original object.
+
+        This can only be called on 3D (ints) and 4D (int + groups) data.
         """
         self = self.copy() # avoid modifying the original object
 
-        # check that the dimension to collapse is valid
+        # 1. Check Dimensions
         if dim < 0:
             dim = self.ndim + dim
         assert 0 <= dim < self.ndim, f"Invalid dimension {dim} for data with {self.ndim} dimensions."
-        # get the number of elements along the dimension to collapse
-        n = self.data.shape[dim]
-
-        for ext in ['SCI', 'ERR', 'VAR_POISSON', 'VAR_RNOISE', 'VAR_FLAT']:
-            if ext in self.hdul:
-                data = self.hdul[ext].data
-                if ext == 'SCI':
-                    # for the data, we simply take the mean
-                    collapsed_data = np.nanmean(data, axis=dim)
-                elif ext == 'ERR':
-                    var = np.nansum(data**2, axis=dim) / n**2 # var of the mean is the sum of the vars divided by n^2
-                    collapsed_data = np.sqrt(var)
-                else:
-                    # for the variance extensions, we sum the variances and divide by n^2
-                    collapsed_data = np.nansum(data, axis=dim) / n**2
-                self.hdul[ext].data = collapsed_data
-                
-        if 'DQ' in self.hdul:
-            self.hdul['DQ'].data = np.bitwise_or.reduce(self.hdul['DQ'].data.astype(np.uint32), axis=dim)
         
+        # 2. Collapse data
+        for ext in list(self.hdul):
+            if ext.name in ['PRIMARY', 'ASDF', 'AREA', 'INT_TIMES']:
+                continue # skip non-data extensions
+            if ext.name == 'SCI':
+                self._set_data(
+                    ext.name,
+                    np.nanmean(self._get_data(ext.name), axis=dim),
+                    _ignore_shape=True
+                )
+            elif ext.name.startswith('ERR'):
+                var = self._get_data(ext.name)**2
+                n_data_not_nan = np.sum(~np.isnan(var), axis=dim)
+                n_data_not_nan[n_data_not_nan == 0] = np.nan # avoid dividing by zero
+                collapsed_var = np.nansum(var, axis=dim) / n_data_not_nan**2 # var of the mean is the sum of the vars divided by n^2
+                self._set_data(
+                    ext.name,
+                    np.sqrt(collapsed_var),
+                    _ignore_shape=True
+                )
+            elif ext.name.startswith('VAR'):
+                var = self._get_data(ext.name)
+                n_data_not_nan = np.sum(~np.isnan(var), axis=dim)
+                n_data_not_nan[n_data_not_nan == 0] = np.nan # avoid dividing by zero
+                collapsed_var = np.nansum(var, axis=dim) / n_data_not_nan**2
+                self._set_data(
+                    ext.name,
+                    collapsed_var,
+                    _ignore_shape=True
+                )
+            elif ext.name == 'DQ':
+                self._set_data(
+                    ext.name,
+                    np.bitwise_or.reduce(self._get_data(ext.name).astype(np.uint32), axis=dim),
+                    _ignore_shape=True
+                )
+            else:
+                # for other extensions, we don't know them => delete
+                Message(f"Deleting unknown extension; {cstr((ext.name)):r}", "!")
+                del self.hdul[ext.name]
         return self
     
 
@@ -776,17 +863,42 @@ class JFits:
             return self.copy() # adding zero returns a copy of self --> support for sum()
 
         assert isinstance(other, JFits), "Can only add JFits objects."
-        assert self.data.shape == other.data.shape, "Data shapes must match for addition."
+        assert self.shape == other.shape, f"Data shapes must match for addition. Got {self.shape} and {other.shape}."
         result = self.copy()
-        result.data = self.data + other.data
-        result.hdul['ERR'].data = np.sqrt(self.data_error**2 + other.data_error**2)
-        # add all variances as well
-        for ext in ['VAR_POISSON', 'VAR_RNOISE', 'VAR_FLAT']:
-            if ext in self.hdul and ext in other.hdul:
-                result.hdul[ext].data = self.hdul[ext].data + other.hdul[ext].data
-        # combine DQ as well
-        if 'DQ' in self.hdul and 'DQ' in other.hdul:
-            result.hdul['DQ'].data = np.bitwise_or(self.hdul['DQ'].data.astype(np.uint32), other.hdul['DQ'].data.astype(np.uint32))
+
+        for ext in list(result.hdul):
+            if ext.name in ['PRIMARY', 'ASDF', 'AREA', 'INT_TIMES']:
+                continue # skip non-data extensions
+            if ext.name not in other.hdul:
+                del result.hdul[ext.name] # if the extension is not present in the other JFits,
+                # we cannot propagate it, so we remove it from the result.
+            elif ext.name == "SCI":
+                result._set_data(
+                    ext.name,
+                    self._get_data(ext.name) + other._get_data(ext.name)
+                )
+            elif ext.name == "ERR":
+                var1 = self._get_data(ext.name)**2
+                var2 = other._get_data(ext.name)**2
+                result._set_data(
+                    ext.name,
+                    np.sqrt(var1 + var2)
+                )
+            elif ext.name.startswith('VAR'):
+                result._set_data(
+                    ext.name,
+                    self._get_data(ext.name) + other._get_data(ext.name)
+                )
+            elif ext.name == 'DQ':
+                result._set_data(
+                    ext.name,
+                    np.bitwise_or(self._get_data(ext.name).astype(np.uint32), other._get_data(ext.name).astype(np.uint32))
+                )
+            else:
+                # for other extensions, remove them because i don't know what to do with them
+                Message(f"Deleting unknown extension; {cstr((ext.name)):r}", "!")
+                del result.hdul[ext.name]
+
         return result
 
     __radd__ = __add__  # support sum()
@@ -796,17 +908,37 @@ class JFits:
         Multiply JFits data by a scalar while propagating uncertainties.
         """
         assert isinstance(scalar, (int, float)), "Can only multiply by a scalar."
-        assert self.data.shape == self.data.shape, "Data shapes must match for multiplication."
         result = self.copy()
-        result.data = self.data * scalar
-        result.hdul['ERR'].data = self.data_error * abs(scalar)
-        # scale all variances as well
-        for ext in ['VAR_POISSON', 'VAR_RNOISE', 'VAR_FLAT']:
-            if ext in self.hdul:
-                result.hdul[ext].data = self.hdul[ext].data * (scalar ** 2)
-        # DQ doesn't change!
+
+        for ext in list(result.hdul):
+            if ext.name in ['PRIMARY', 'ASDF', 'AREA', 'INT_TIMES']:
+                continue # skip non-data extensions
+            if ext.name == "SCI":
+                result._set_data(
+                    ext.name,
+                    self._get_data(ext.name) * scalar
+                )
+            elif ext.name == "ERR":
+                result._set_data(
+                    ext.name,
+                    self._get_data(ext.name) * abs(scalar)
+                )
+            elif ext.name.startswith('VAR'):
+                result._set_data(
+                    ext.name,
+                    self._get_data(ext.name) * (scalar ** 2)
+                )
+            elif ext.name == 'DQ':
+                pass
+            else:
+                # for other extensions, we simply multiply them, but there shouldn't be any anyway
+                result._set_data(
+                    ext.name,
+                    self._get_data(ext.name) * scalar
+                )
         return result
-    
+
+     
     def __sub__(self, other: "JFits") -> "JFits":
         """
         Subtract two JFits objects while propagating uncertainties.
@@ -837,25 +969,28 @@ class JFits:
         
         # Stack data arrays
         data_stack = np.array([jf.data for jf in jfits_list])
-        min_data = np.min(data_stack, axis=0)
+        nan_mask = np.all(np.isnan(data_stack), axis=0) # mask of pixels that are nan in all JFits
+        safe_stack = np.where(np.isnan(data_stack), np.inf, data_stack) # nans are ignored this way, inf can never be min
+        min_data = np.nanmin(safe_stack, axis=0)
+        winner_idx = np.nanargmin(safe_stack, axis=0) # index of the JFits that has the
+        # minimum value at each pixel
+        min_data[nan_mask] = np.nan # put back nans where all were nans
         
         # Create result JFits
         result = jfits_list[0].copy()
         result.data = min_data
-        
+
         # Propagate uncertainties
-        for ext in ['ERR', 'VAR_POISSON', 'VAR_RNOISE', 'VAR_FLAT', 'DQ']:
-            if not all(ext in jf.hdul for jf in jfits_list):
-                continue # skip this extension if it's not present in all JFits
-            # iterate over the indices of result
-            for index in np.ndindex(result.data.shape):
-                # Find which JFits had the minimum value at this index
-                for jf in jfits_list:
-                    if jf.data[index] == min_data[index]:
-                        if ext in jf.hdul:
-                            result.hdul[ext].data[index] = jf.hdul[ext].data[index]
-                        break
-            result.hdul[ext].data = result.hdul[ext].data
+        for ext in list(result.hdul):
+            if ext.name in ['PRIMARY', 'ASDF', 'AREA', 'INT_TIMES']:
+                continue # skip non-data extensions
+            selected = np.take_along_axis(
+                np.array([jf._get_data(ext.name) for jf in jfits_list]),
+                winner_idx[None, ...],
+                axis=0
+            )[0] # take the data from the winning JFits at each pixel
+            result.hdul[ext.name].data = selected        
+        return result
     
     @staticmethod
     def max(jfits_list: list["JFits"]) -> "JFits":
@@ -894,15 +1029,19 @@ class JFits:
         """
         out = JFits.mean(jfits_list)
         # correct propagation for errors
-        out.hdul['ERR'].data = out.hdul['ERR'].data * np.sqrt(np.pi / 2)
-        # correct variances as well
-        for ext in ['VAR_POISSON', 'VAR_RNOISE', 'VAR_FLAT']:
-            if ext in out.hdul:
-                out.hdul[ext].data = out.hdul[ext].data * (np.pi / 2)
+        out._set_data(
+            'ERR',
+            out._get_data('ERR') * np.sqrt(np.pi / 2)
+        )
+        for ext in list(out.hdul):
+            if ext.name.startswith('VAR_'):
+                out._set_data(
+                    ext.name,
+                    out._get_data(ext.name) * (np.pi / 2)
+                )
                 
         # replace data by median
-        data_stack = np.array([jf.data for jf in jfits_list])
-        out.data = np.median(data_stack, axis=0)
+        out.data = np.median([jf.data for jf in jfits_list], axis=0)
         return out
     
     @staticmethod
@@ -1090,17 +1229,136 @@ class JFits:
 
 
 if __name__ == "__main__":
+    Message.go_root()
+    import os
+    import re
+    from pathlib import Path
     
-    cal_file = "/home/jwehrung/Documents/code/mirix/mirix_rdi/mirix_rdi/data/jw03730004001_03101_00001-seg004_mirimage_cal.fits"
-    rate_file = "/home/jwehrung/Documents/code/mirix/mirix_rdi/mirix_rdi/data/jw03730004001_03101_00001-seg004_mirimage_rate.fits"
+    # -------------------- #
+    # !-- Test on Cals --! #
+    # -------------------- #
+
+    Message.title("Testing CAL", "!")    
+    root = Path("mirix_rdi/data")
+
+    # 1. Find files
+    cal_files = []
+    for path in root.rglob("*cal.fits"):
+        if path.is_file():
+            cal_files.append(path)
+    Message("Identified CAL files:").list(
+        [os.path.basename(f) for f in cal_files]
+    )
+
+    # 2. Open files and display the first one
+    jfits_files = [JFits(str(path)) for path in cal_files]
+    with Message("First file"):
+        jfits_files[0].info()
+
+    # 3. Test add / mul / and so on
+    jf1 = jfits_files[0]
+    jf2 = jfits_files[1]
+    jf_sum = jf1 + jf2
+    jf_scaled = jf1 * 2
+    jf_min = JFits.min([jf1, jf2])
+    jf_mean = JFits.mean([jf1, jf2])
+    jf_median = JFits.median([jf1, jf2])
+
+    # 4. Test concatenate_segments
+    # check one error level
+    err_init = np.nanmedian(jf1.error)
+    jf_merged = JFits.concatenate_segments(jfits_files, collapse_if_2d=True)
+    jf_merged.info()
+    jf_merged.display()
+    err_final = np.nanmedian(jf_merged.error)
+    expected_err_final = err_init / np.sqrt(len(jfits_files))
+    with Message("Concatenation output:"):
+        Message(f"Check of the error reduction after collapsing").list({
+            "Initial error (median)": err_init,
+            "Final error (median)": err_final,
+            "Expected final error (median)": expected_err_final
+        })
+
+
+
+    exit()
+
+    # -------------------- #
+    # !-- Test on RATE --! #
+    # -------------------- #
+
+    Message.title("Testing RATE", "!")
+    root = Path("mirix_rdi/data")
+
+    # 1. Find files
+    rate_files = []
+    for path in root.rglob("*rate.fits"):
+        if path.is_file():
+            rate_files.append(path)
+    Message("Identified RATE files:").list(
+        [os.path.basename(f) for f in rate_files]
+    )
+
+    # 2. Open files and display the first one
+    jfits_files = [JFits(str(path)) for path in rate_files]
+    with Message("First file"):
+        jfits_files[0].info()
     
-    jfits_cal = JFits(cal_file)
-    jfits_rate = JFits(rate_file)
+    # 3. Test add / mul / and so on
+    jf1 = jfits_files[0]
+    jf2 = jfits_files[1]
+    jf_sum = jf1 + jf2
+    jf_scaled = jf1 * 2
+    jf_min = JFits.min([jf1, jf2])
+    jf_mean = JFits.mean([jf1, jf2])
+    jf_median = JFits.median([jf1, jf2])   
 
-    jfits_cal.display()
-    jfits_rate.display()
+    # 4. Test concatenate_segments
+    
 
-    filename_dict = jfits_cal.get_info_from_filename(jfits_cal.nice_filename())
-    Message("Filename info", "?").list(filename_dict)
 
-    jfits_rate.display_header()
+    # ----------------------- #
+    # !-- Test on CALINTS --! #
+    # ----------------------- #
+
+    Message.title("Testing CALINTS", "!")
+    root = Path("mirix_rdi/data")   
+
+    # 1. Find files
+    calints_files = []
+    for path in root.rglob("*calints.fits"):
+        if path.is_file():
+            calints_files.append(path)
+    Message("Identified CALINTS files:").list(
+        [os.path.basename(f) for f in calints_files]
+    )
+
+    # 2. Open files and display the first one
+    jfits_files = [JFits(str(path)) for path in calints_files]
+    with Message("First file"):
+        jfits_files[0].info()
+    
+
+    
+
+    # ------------------------ #
+    # !-- Test on RATEINTS --! #
+    # ------------------------ #
+
+    Message.title("Testing RATEINTS", "!")
+    root = Path("mirix_rdi/data")
+
+    # 1. Find files
+    rateints_files = []
+    for path in root.rglob("*rateints.fits"):
+        if path.is_file():
+            rateints_files.append(path)
+    Message("Identified RATEINTS files:").list(
+        [os.path.basename(f) for f in rateints_files]
+    )
+
+    # 2. Open files and display the first one
+    jfits_files = [JFits(str(path)) for path in rateints_files]
+    with Message("First file"):
+        jfits_files[0].info()
+
