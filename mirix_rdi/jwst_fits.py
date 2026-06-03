@@ -819,7 +819,7 @@ class JFits:
                 )
             elif ext.name.startswith('ERR'):
                 var = self._get_data(ext.name)**2
-                n_data_not_nan = np.sum(~np.isnan(var), axis=dim)
+                n_data_not_nan = np.sum(~np.isnan(var), axis=dim).astype(np.float32)
                 n_data_not_nan[n_data_not_nan == 0] = np.nan # avoid dividing by zero
                 collapsed_var = np.nansum(var, axis=dim) / n_data_not_nan**2 # var of the mean is the sum of the vars divided by n^2
                 self._set_data(
@@ -829,7 +829,7 @@ class JFits:
                 )
             elif ext.name.startswith('VAR'):
                 var = self._get_data(ext.name)
-                n_data_not_nan = np.sum(~np.isnan(var), axis=dim)
+                n_data_not_nan = np.sum(~np.isnan(var), axis=dim).astype(np.float32)
                 n_data_not_nan[n_data_not_nan == 0] = np.nan # avoid dividing by zero
                 collapsed_var = np.nansum(var, axis=dim) / n_data_not_nan**2
                 self._set_data(
@@ -1270,18 +1270,15 @@ if __name__ == "__main__":
     jf_merged = JFits.concatenate_segments(jfits_files, collapse_if_2d=True)
     jf_merged.info()
     jf_merged.display()
-    err_final = np.nanmedian(jf_merged.error)
+    cal_err_final = np.nanmedian(jf_merged.error)
     expected_err_final = err_init / np.sqrt(len(jfits_files))
     with Message("Concatenation output:"):
         Message(f"Check of the error reduction after collapsing").list({
             "Initial error (median)": err_init,
-            "Final error (median)": err_final,
+            "Final error (median)": cal_err_final,
             "Expected final error (median)": expected_err_final
         })
 
-
-
-    exit()
 
     # -------------------- #
     # !-- Test on RATE --! #
@@ -1314,6 +1311,19 @@ if __name__ == "__main__":
     jf_median = JFits.median([jf1, jf2])   
 
     # 4. Test concatenate_segments
+    # check one error level
+    err_init = np.nanmedian(jf1.error)
+    jf_merged = JFits.concatenate_segments(jfits_files, collapse_if_2d=True)
+    jf_merged.info()
+    jf_merged.display()
+    rate_err_final = np.nanmedian(jf_merged.error)
+    expected_err_final = err_init / np.sqrt(len(jfits_files))
+    with Message("Concatenation output:"):
+        Message(f"Check of the error reduction after collapsing").list({
+            "Initial error (median)": err_init,
+            "Final error (median)": rate_err_final,
+            "Expected final error (median)": expected_err_final
+        })
     
 
 
@@ -1337,9 +1347,23 @@ if __name__ == "__main__":
     jfits_files = [JFits(str(path)) for path in calints_files]
     with Message("First file"):
         jfits_files[0].info()
+
+    # 3. Test concatenate_segments
+    jf_concat = JFits.concatenate_segments(jfits_files)
+    jf_concat.info()
+    jf_concat.display()
+    
+    # 4. Test collapsing
+    jf_collapsed = jf_concat.collapsed()
+    jf_collapsed.info()
+    jf_collapsed.display()
+
+    Message("Check collapsing returns same as CAL").list({
+        "Collapsed CALINTS error": np.nanmedian(jf_collapsed.error),
+        "CAL error": cal_err_final
+    })
     
 
-    
 
     # ------------------------ #
     # !-- Test on RATEINTS --! #
