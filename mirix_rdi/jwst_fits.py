@@ -10,6 +10,7 @@ import numpy as np
 import datetime
 from .decorators import check_imports, check_paths
 from typing import Literal
+from .rgrid import RGrid
 
 import oplanet
 
@@ -24,11 +25,7 @@ class JFits:
     Intended to be used with MIRI, if used with other innstruments, some methods and properties
     might not work.
     """
-    miri_coronagraph_centers = {
-        "F1065C": [ 120.25, 112.03], # x, y relative to bottom left
-        "F1140C": [119.77, 112.16], # x, y relative to bottom left
-        "F1550C": [119.71, 113.28], # x, y relative to bottom left
-    }
+    
 
     def __init__(self, filepath:str):
         """
@@ -47,6 +44,16 @@ class JFits:
             del self.hdul["REFOUT"] # let's not use this for now
         if "GROUP" in self.hdul:
             del self.hdul["GROUP"] # let's not use this for now
+        
+        self.miri_coronagraph_centers = {
+            "F1065C": [ 120.25, 112.03], # x, y relative to bottom left
+            "F1140C": [119.77, 112.16], # x, y relative to bottom left
+            "F1550C": [119.71, 113.28], # x, y relative to bottom left
+        }
+        # make them relative to image center
+        for key in self.miri_coronagraph_centers.keys():
+            self.miri_coronagraph_centers[key] = np.array(self.miri_coronagraph_centers[key]) - self.image_center
+
 
     def copy(self) -> 'JFits':
         """
@@ -55,6 +62,7 @@ class JFits:
         """
         new_obj = copy.copy(self) # shallow copy
         new_obj.hdul = copy.deepcopy(self.hdul) # deep copy of the hdul
+        new_obj.miri_coronagraph_centers = copy.deepcopy(self.miri_coronagraph_centers)
         return new_obj
     
     def _get_data(self, ext:str) -> np.ndarray:
@@ -477,7 +485,7 @@ class JFits:
         """
         Returns x, y the coordinates of the center of the image. In pixels.
         """
-        x_center, y_center = (np.array(self.data.shape) - 1) / 2
+        y_center, x_center = (np.array(self.data.shape) - 1) / 2
         return np.array((x_center, y_center))
     
     @property
@@ -536,7 +544,7 @@ class JFits:
         """
         Returns True if the observation is a MIRI coronagraphy observation, False otherwise.
         """
-        return self.filter.upper() in JFits.miri_coronagraph_centers.keys()
+        return self.filter.upper() in self.miri_coronagraph_centers.keys()
     
     @property
     def original_directory(self) -> list[str]:
@@ -609,7 +617,7 @@ class JFits:
         """
         Converts the data from MJy/sr to Jy/pixel, in place.
         """
-        if self.unit.lower() =="jy.pixel":
+        if self.unit.lower() =="jy/pixel":
             return # alreay in jy per pixel
         assert "mjy" in self.unit.lower(), f"Data is not in 'MJy/sr', cannot convert to Jy/pixel. Current unit: {self.unit}"
 
@@ -642,12 +650,22 @@ class JFits:
             on_extensions=['SCI', 'ERR', 'VAR_POISSON', 'VAR_RNOISE', 'VAR_FLAT']
         )
     
-    def remove_bad_pixels(self):
+    def remove_bad_pixels(self, threshold:float = 4.0, window_size:int = 5):
         """
         Locate bad pixels in the data. Sets to NaN across all data
         extensions. Run `fill_nans()` next to fill the NaNs.
+
+        Parameters
+        ----------
+        threshold: float
+            The threshold in number of standard deviations to consider a
+            pixel as bad.
+        window_size: int
+            The size of the window used to compute the mean and standard
+            deviation.
         """
-        bad_pixels_mask = np.isnan(self.data)
+        from .fft_utils import remove_bad_pixels
+        bad_pixels_mask = np.isnan(remove_bad_pixels(self.data, threshold=threshold, window_size=window_size))
         self.apply(
             lambda data: np.where(bad_pixels_mask, np.nan, data),
             on_extensions=['SCI', 'ERR', 'VAR_POISSON', 'VAR_RNOISE', 'VAR_FLAT']
@@ -691,14 +709,13 @@ class JFits:
 
         if self.is_miri_coronagraphy:
             # shift by the known offset of the coronagraph center
-            image_center = self.image_center
-            coronagraph_center = np.array(self.miri_coronagraph_centers[self.filter.upper()])
-            dx, dy = coronagraph_center - image_center
+            dx, dy = -self.miri_coronagraph_centers[self.filter.upper()]
             self.shift(dx, dy, no_subpix=no_subpix)
-            applied_dx, applied_dy = dx, dy if not no_subpix else (int(np.round(dx)), int(np.round(dy)))
+            applied_dx, applied_dy = (dx, dy) if not no_subpix else (int(np.round(dx)), int(np.round(dy)))
             # replace dictionnary so that center can't be applied twice
-            self.miri_coronagraph_centers[self.filter.upper()] = coronagraph_center - np.array((applied_dx, applied_dy))
-
+            self.miri_coronagraph_centers[self.filter.upper()] = np.array([dx, dy]) - np.array([applied_dx, applied_dy])
+            return
+        
         from .fft_utils import find_star_position
         dx, dy = find_star_position(self.data, centered = True)
         self.shift(-dx, -dy, no_subpix=no_subpix)
@@ -1299,6 +1316,7 @@ class JFits:
         info["type"] = info["type"].split(".")[0] # remove .fits
         info["obs_number"] = int(info["obs_number"])
         info["pid"] = int(info["pid"])
+        info["target"] = info["target"].upper().replace("OFFSET", "").replace("BACKGROUND","").replace("BKG","").strip()
         return info
     
     @check_paths("MIRIX_RDI", check_existence=False)
@@ -1358,7 +1376,7 @@ class JFits:
                 continue
             if not filename.startswith("jwst-"):
                 continue
-            if not filename.endswith(f"{{type.lower()}}.fits"):
+            if type is not None and not filename.endswith(f"{type.lower()}.fits"):
                 continue
             shallow_matching_files.append(filename)
 
@@ -1387,6 +1405,70 @@ class JFits:
             except Exception as e:
                 continue # skip files that do not match the nice filename format
         return matching_files
+    
+
+
+    # ----------- #
+    # !--Plot --! #
+    # ----------- #
+
+    def plot(
+        self,
+        qmin:float = 0.001,
+        qmax:float = None,
+        vmin:float = None,
+        vmax:float = None,
+        log_scale:bool = None,
+        colormap:Literal['viridis', 'plasma', 'inferno', 'magma', 'cividis', 'hsv', 'bwr'] = 'cividis',
+        colorbar_shrink:float = 1.0,
+        symmetric_colorbar:bool = False
+    ):
+        """
+        Plots on the current ax the value of the data array
+        (only available for 2d data).
+
+        Parameters
+        ----------
+        qmin: float, optional
+            Minimum quantile to use for setting the colorbar range. Only used if vmin is not set. If qmax is not set, it will be set to 1 - qmin.
+            Defaults to 0.001.
+        qmax: float, optional
+            Maximum quantile to use for setting the colorbar range. Only used if vmax is not set. If qmin is not set, it will be set to 1 - qmax.
+            Defaults to None.
+        vmin: float, optional
+            Minimum value to use for the colorbar. If not set, it will be set based on the qmin quantile.
+            Defaults to None.
+        vmax: float, optional
+            Maximum value to use for the colorbar. If not set, it will be set based on the qmax quantile.
+            Defaults to None.
+        log_scale: bool, optional
+            Whether to use a logarithmic scale for the colorbar. If not set, it will be set to True if the ratio between vmax and vmin is greater than 1e3,
+            and False otherwise.
+            Defaults to None.
+        colormap: str, optional
+            Colormap to use for the plot. Defaults to 'cividis'. Use 'hsv' for phase maps. Use 'bwr' for difference maps.
+        colorbar_shrink: float, optional
+            Shrink factor for the colorbar. Defaults to 1.0 (no shrink).
+        """
+        assert self.ndim == 2, "Plotting is only available for 2D data."
+        rgrid = RGrid.from_image(self.data)
+        import matplotlib.pyplot as plt
+        plt.figure(figsize=(6, 4))
+        plt.title(f"{self.target} - {self.filter}")
+        rgrid.plot(
+            self.data,
+            colorbar_label=f"Flux [{self.unit}]",
+            qmin=qmin,
+            qmax=qmax,
+            vmin=vmin,
+            vmax=vmax,  
+            log_scale=log_scale,
+            colormap=colormap,
+            colorbar_shrink=colorbar_shrink,
+            symmetric_colorbar=symmetric_colorbar
+        )
+        plt.show()
+
     
 
 

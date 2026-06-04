@@ -8,7 +8,7 @@ from .bkgsub_utils import remove_background, get_jwst_background, get_photon_noi
 from .conversion_utils import arcsec2rad, rad2arcsec, convert_wm2m_to_jy, convert_jy_to_wm2m, convert_Mjysr_to_jypxl
 
 # 3. FFT utils (there is actually no FFT used in there...)
-from .fft_utils import remove_bad_pixel, fill_nans_image
+from .fft_utils import remove_bad_pixels, fill_nans_image
 from .fft_utils import shift_image, rotate_image, get_optimal_shift
 from .fft_utils import find_star_position, center_image, align_image
 from .fft_utils import crop_to
@@ -35,3 +35,6 @@ from .snr_utils import get_snr
 from .snr_utils import get_radial_profile, get_radial_profile_2D
 from .snr_utils import get_detlim_map, get_detlim_curve
 from .snr_utils import get_gaussian_kernel, get_aperture_kernel
+
+# 10. Grid
+from .rgrid import RGrid

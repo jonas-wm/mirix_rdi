@@ -16,7 +16,7 @@ import copy
 # --------------------- #
 
 
-def remove_bad_pixel(image_array2d:np.ndarray, threshold:float = 4, window_size:int = 5) -> np.ndarray:
+def remove_bad_pixels(image_array2d:np.ndarray, threshold:float = 4, window_size:int = 5) -> np.ndarray:
     """
     Identifies bad pixels and replaces by nan values. Use `fill_nans_image` next to apply RDI or PCA.
     
@@ -37,35 +37,37 @@ def remove_bad_pixel(image_array2d:np.ndarray, threshold:float = 4, window_size:
     assert threshold > 0, "Threshold must be positive!"
     assert isinstance(window_size, int) and window_size % 2 == 1, "window_size must be an odd integer!"
     assert image_array2d.ndim == 2, "Input image must be a 2D array!"
-    
-    # 1. Prepare std and mean on neighbours
-    mask = np.ones((window_size, window_size))
-    center = window_size // 2
-    mask[center, center] = 0  # Exclude the center pixel from the calculation
-    
-    # 2. Compute std and mean images
-    mean_image = generic_filter(
-        image_array2d,
-        function=lambda x: np.nanmean(x[mask.flatten().astype(bool)]),
-        size=window_size,
-        mode='constant',
-        cval=np.nan
-    )
-    
-    std_image = generic_filter(
-        image_array2d,
-        function=lambda x: np.nanstd(x[mask.flatten().astype(bool)]),
-        size=window_size,
-        mode='constant',
-        cval=np.nan
-    )
-    
-    # 3. Identify bad pixels
-    deviation_image = (image_array2d - mean_image) / std_image  
-    anomaly_mask = np.abs(deviation_image) > threshold
+
     image_array2d = image_array2d.copy() # to avoid modifying the original image
-    image_array2d[anomaly_mask] = np.nan
+    bad_pixel_mask = np.isnan(image_array2d)
+
+    while True:
+        # 1. Create shifted images
+        half_window = window_size // 2
+        shifted_images = [
+            np.roll(image_array2d, shift=(i,j), axis=(-2, -1))
+            for i in range(-half_window, half_window + 1)
+            for j in range(-half_window, half_window + 1)
+        ]
+        # exclude pixel 0, 0
+        shifted_images.pop(len(shifted_images) // 2)
+
+        # 2. Compute mean and std images
+        mean_image = np.nanmean(shifted_images, axis=0)
+        std_image = np.nanstd(shifted_images, axis=0, ddof=1)
+
+        # 3. Identify bad pixels
+        deviation_image = (image_array2d - mean_image) / std_image
+        anomaly_mask = np.abs(deviation_image) > threshold
+
+        if not np.any(anomaly_mask):
+            break
+
+        bad_pixel_mask = bad_pixel_mask | anomaly_mask
+        image_array2d[anomaly_mask] = np.nan
+
     return image_array2d
+
 
 
 def fill_nans_image(image_array2d:np.ndarray, window_size:int = 5) -> np.ndarray:

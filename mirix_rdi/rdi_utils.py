@@ -2,7 +2,7 @@
 from oakley import Message
 import numpy as np
 from .bkgsub_utils import remove_background
-from .fft_utils import align_image, remove_bad_pixel, fill_nans_image, apply_rdi
+from .fft_utils import align_image, remove_bad_pixels, fill_nans_image, apply_rdi
 
 
 from scipy.optimize import lsq_linear
@@ -10,7 +10,7 @@ from scipy.optimize import lsq_linear
 import numpy as np
 from oakley import *
 from kneed import KneeLocator
-from .fft_utils import remove_bad_pixel, fill_nans_image, align_image, find_star_position
+from .fft_utils import remove_bad_pixels, fill_nans_image, align_image, find_star_position
 from .bkgsub_utils import remove_background
 
 from typing import Literal
@@ -72,10 +72,6 @@ def apply_mrdi(
     max_iter: int = 1000,
     verbose: Literal[0,1,2] = 0,
     tolerance: float = 1e-10,
-    remove_bad_pixels:bool = False,
-    remove_nans:bool = False,
-    remove_backgrounds:bool = False,
-    align_references:bool = False,
 ) -> np.ndarray:
     """
     Applies multilinear RDI to a science image given a list of reference images.
@@ -94,15 +90,6 @@ def apply_mrdi(
         Maximum number of iterations for the least squares fitting, by default 1000.
     tolerance : float, optional
         Tolerance for the least squares fitting, by default 1e-10. Decides when optimization stops.
-    remove_bad_pixels : bool, optional
-        Whether to remove bad pixels from the images before fitting, by default False.
-    remove_nans : bool, optional
-        Whether to fill NaNs in the images before fitting, by default False. Automatically set to True if remove_bad_pixels is True.
-    remove_backgrounds : bool, optional
-        Whether to remove backgrounds from the images before fitting, by default True.
-    align_references : bool, optional
-        Whether to align the reference images to the science image before fitting, by default True.
-
     
     Returns
     -------
@@ -122,25 +109,6 @@ def apply_mrdi(
     assert mask.shape == science_image.shape, "Mask must have the same shape as the images!"
     if np.sum(mask) < 10:
         raise ValueError("Mask must contain at least 10 pixels!")
-    
-    # --------------------- #
-    # !-- Preprocessing --! #
-    # --------------------- #
-    
-    if remove_bad_pixels:
-        science_image = remove_bad_pixel(science_image)
-        reference_images = [remove_bad_pixel(img) for img in reference_images]
-    
-    if remove_nans or remove_bad_pixels:
-        science_image = fill_nans_image(science_image)
-        reference_images = [fill_nans_image(img) for img in reference_images]
-    
-    if remove_backgrounds:
-        science_image = remove_background(science_image)
-        reference_images = [remove_background(img) for img in reference_images]
-    
-    if align_references:
-        reference_images = [align_image(img, science_image) for img in reference_images]
     
     # ----------------------- #
     # !-- Multilinear FIT --! #
@@ -179,10 +147,6 @@ def apply_brdi(
     science_image:np.ndarray,
     reference_images:list[np.ndarray],
     mask: np.ndarray = None,
-    remove_bad_pixels:bool = False,
-    remove_nans:bool = False,
-    remove_backgrounds:bool = False,
-    align_references:bool = False
 ) -> np.ndarray:
     """
     Applies RDI with the best image among references.
@@ -193,15 +157,7 @@ def apply_brdi(
         The science image to process.
     reference_images : list[np.ndarray]
         List of reference images to use for RDI. If a numpy array is provided, assumed to be a single reference image.
-    remove_bad_pixels : bool, optional
-        Whether to remove bad pixels from the images before fitting, by default False.
-    remove_nans : bool, optional
-        Whether to fill NaNs in the images before fitting, by default False. Automatically set to True if remove_bad_pixels is True.
-    remove_backgrounds : bool, optional
-        Whether to remove backgrounds from the images before fitting, by default True.
-    align_references : bool, optional
-        Whether to align the reference images to the science image before fitting, by default True.
-    
+
     Returns
     -------
     rdi_image : np.ndarray
@@ -221,26 +177,7 @@ def apply_brdi(
     if np.sum(mask) < 10:
         raise ValueError("Mask must contain at least 10 pixels!")
     
-    # --------------------- #
-    # !-- Preprocessing --! #
-    # --------------------- #
-    
-    if remove_bad_pixels:
-        science_image = remove_bad_pixel(science_image)
-        reference_images = [remove_bad_pixel(img) for img in reference_images]
-    
-    if remove_nans or remove_bad_pixels:
-        science_image = fill_nans_image(science_image)
-        reference_images = [fill_nans_image(img) for img in reference_images]
-    
-    if remove_backgrounds:
-        science_image = remove_background(science_image)
-        reference_images = [remove_background(img) for img in reference_images]
-    
-    if align_references:
-        reference_images = [align_image(img, science_image) for img in reference_images]
-    
-    
+
     # --------------------- #
     # !-- Keep Best RDI --! #
     # --------------------- #
@@ -280,10 +217,6 @@ def apply_pca(
     reference_images:list[np.ndarray],
     pca_masks:list[np.ndarray] = None,
     sharpness:float = 0,
-    remove_bad_pixels:bool = False,
-    remove_nans:bool = False,
-    remove_backgrounds:bool = False,
-    align_references:bool = False,
 ):
     """
     Applies PCA-based RDI to a science image given a list of reference images.
@@ -298,14 +231,6 @@ def apply_pca(
         One PCA subtraction will be performed per mask in this list. The masks should not intersect and their union should cover the full image.
     sharpness : float, optional
         An opimal k is found by the algorithm. If sharpness is 0, the optimal k will be used. Else, K = optimal_k * (1-sharpness) + len(S) * sharpness where S is the singular values array.
-    remove_bad_pixels : bool, optional
-        Whether to remove bad pixels from the images before fitting, by default False.
-    remove_nans : bool, optional
-        Whether to fill NaNs in the images before fitting, by default False. Automatically set to True if remove_bad_pixels is True.
-    remove_backgrounds : bool, optional
-        Whether to remove backgrounds from the images before fitting, by default False.
-    align_references : bool, optional
-        Whether to align reference images to the science image before fitting, by default False.
     """
     
     # ----------------- #
@@ -329,25 +254,7 @@ def apply_pca(
     assert np.all(sum_of_masks == 1), "The masks must not intersect and their union must cover the full image!"
     assert all([np.sum(mask) >= 2 * len(reference_images) for mask in pca_masks]), "Each mask must contain at least 2 times more pixels than reference images!"
     
-    # --------------------- #
-    # !-- Preprocessing --! #
-    # --------------------- #
-    
-    if remove_bad_pixels:
-        science_image = remove_bad_pixel(science_image)
-        reference_images = [remove_bad_pixel(img) for img in reference_images]
-    
-    if remove_nans or remove_bad_pixels:
-        science_image = fill_nans_image(science_image)
-        reference_images = [fill_nans_image(img) for img in reference_images]
-    
-    if remove_backgrounds:
-        science_image = remove_background(science_image)
-        reference_images = [remove_background(img) for img in reference_images]
-    
-    if align_references:
-        reference_images = [align_image(img, science_image) for img in reference_images]
-    
+
     # ----------- #
     # !-- PCA --! #
     # ----------- #
@@ -362,8 +269,8 @@ def apply_pca(
             
             # 1. Prepare data matrix
             X = np.array([img[mask].flatten() for img in reference_images]).T  # shape (n_pixels, n_references)
-            X_mean = np.mean(X, axis=1, keepdims=True)
-            X_centered = X - X_mean  # Center the data
+            #X_mean = np.mean(X, axis=1, keepdims=True)
+            X_centered = X# - X_mean  # Center the data
             
             # 2. Compute SVD
             U, S, VT = np.linalg.svd(X_centered, full_matrices=False)
@@ -379,10 +286,10 @@ def apply_pca(
             
             # 4. Project science image onto PCA basis
             y = science_image[mask].flatten()
-            y_centered = y - X_mean.flatten()
+            y_centered = y #- X_mean.flatten()
             U_k = U[:, :k]
             coefficients = U_k.T @ y_centered  # shape (k,)
-            y_pca_model = U_k @ coefficients + X_mean.flatten()  # shape (n_pixels,)
+            y_pca_model = U_k @ coefficients #+ X_mean.flatten()  # shape (n_pixels,)
             pca_model[mask.flatten()] = y_pca_model
     
     
