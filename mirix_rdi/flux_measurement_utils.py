@@ -27,10 +27,9 @@ def measure_flux(image_array2d:np.ndarray, filter:str, center:bool = True) -> fl
     if center:
         # 0. Find star position
         x, y = find_star_position(image_array2d, centered=True, pixel2arcsec=1)
-        image_array2d = shift_image(image_array2d, -x, -y, no_fft=True) # we rool the image to put star at center approximately.
-        
+        image_array2d = shift_image(image_array2d, -x, -y, no_subpix=True) # we rool the image to put star at center approximately.
     # 1. Get the PSF
-    psf = get_psf(filter, fov_pixels=np.min(image_array2d.shape), _remove_coronographic_mask=True) # in pixels
+    psf = get_psf(filter, fov_pixels=np.min(image_array2d.shape[-2:]), _remove_coronographic_mask=True) # in pixels
     image_array2d = crop_to(image_array2d, psf.shape) # crop to psf size
     
     # 2. Align PSF on image

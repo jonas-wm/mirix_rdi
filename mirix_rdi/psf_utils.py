@@ -115,7 +115,7 @@ def get_psf(
 
 
 if __name__ == "__main__":
-    from .plot_utils import plot_image2d
+    
 
     
     # ------------------ #
@@ -156,22 +156,25 @@ if __name__ == "__main__":
     # !-- Plotting --! #
     # ---------------- #
 
+    from .rgrid import RGrid
+    rgrid = RGrid.from_image(psfF1500W)
+
     import matplotlib.pyplot as plt
     plt.figure(figsize=(15, 10))
     plt.subplot(2, 2, 1)
-    plot_image2d(psfF1500W)
+    rgrid.plot(psfF1500W)
     plt.title("F1500W Imager PSF")
     plt.subplot(2, 2, 2)
-    plot_image2d(psfF1140C)
+    rgrid.plot(psfF1140C)
     plt.title("F1140C Coronagraphic PSF")
     plt.subplot(2, 2, 3)
-    plot_image2d(psfF1140C_off)
+    rgrid.plot(psfF1140C_off)
     plt.scatter(
         1, 0, color="red", s=3
     )
     plt.title("F1140C Off-axis PSF")
     plt.subplot(2, 2, 4)
-    plot_image2d(psfF1140C_no_mask)
+    rgrid.plot(psfF1140C_no_mask)
     plt.title("F1140C PSF without Coronagraphic Mask")
     plt.tight_layout()
     plt.show()

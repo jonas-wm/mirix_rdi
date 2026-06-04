@@ -106,7 +106,7 @@ def fill_nans_image(image_array2d:np.ndarray, window_size:int = 5) -> np.ndarray
 # !-- Shifts --! #
 # -------------- #
 
-def shift_image(image_array2d:np.ndarray, dx:float, dy:float, no_fractional:bool = False) -> np.ndarray:
+def shift_image(image_array2d:np.ndarray, dx:float, dy:float, no_subpix:bool = False) -> np.ndarray:
     """
     Shift an image by (dx, dy) using cubic spline interpolation, to avoid shape issues related to interpolation.
     
@@ -119,7 +119,7 @@ def shift_image(image_array2d:np.ndarray, dx:float, dy:float, no_fractional:bool
             Shift in x direction (pixels).
     dy : float
         Shift in y direction (pixels).
-    no_fractional : bool, optional
+    no_subpix : bool, optional
         If True, uses np.roll for integer shifts only (no subpixel accuracy), by default False.
 
     Returns
@@ -135,7 +135,8 @@ def shift_image(image_array2d:np.ndarray, dx:float, dy:float, no_fractional:bool
     int_dx = int(np.round(dx))
     int_dy = int(np.round(dy))
     shifted_image = np.roll(image_array2d, shift=(int_dy, int_dx), axis=(-2, -1))
-    if no_fractional:
+    if no_subpix:
+        shifted_image = shifted_image.reshape(original_shape)
         return shifted_image
     
     # 2. For the fractional part of the shift, use cubic interpolation
@@ -145,7 +146,6 @@ def shift_image(image_array2d:np.ndarray, dx:float, dy:float, no_fractional:bool
 
     # 3. Reshape back to original shape
     shifted_image = shifted_image.reshape(original_shape)
-
     return shifted_image
     
     
@@ -301,7 +301,7 @@ def find_star_position(image_array2d:np.ndarray, centered:bool=False, pixel2arcs
     return position_x, position_y
 
 
-def center_image(image_array2d:np.ndarray, no_fft:bool = False) -> np.ndarray:
+def center_image(image_array2d:np.ndarray, no_subpix:bool = False) -> np.ndarray:
     """
     Center a PSF image by finding the best position for a gaussian fit. Then applies `shift_image` with optimal parameters.
 
@@ -309,7 +309,7 @@ def center_image(image_array2d:np.ndarray, no_fft:bool = False) -> np.ndarray:
     ----------
     image_array2d : np.ndarray
         2D array representing the image to be centered.
-    no_fft : bool, optional
+    no_subpix : bool, optional
         If True, uses np.roll for integer shifts only (no subpixel accuracy), by default False.
 
     Returns
@@ -318,7 +318,7 @@ def center_image(image_array2d:np.ndarray, no_fft:bool = False) -> np.ndarray:
         Centered image as a 2D array.
     """
     dx, dy = find_star_position(image_array2d, centered=True)
-    centered_image = shift_image(image_array2d, -dx, -dy, no_fft)
+    centered_image = shift_image(image_array2d, -dx, -dy, no_subpix)
     return centered_image
 
 
@@ -341,6 +341,8 @@ def align_image(reference_array2d:np.ndarray, image_array2d:np.ndarray, kernel:f
     np.ndarray
         Aligned reference image as a 2D array.
     """
+    assert reference_array2d.shape == image_array2d.shape, f"Reference and science images must have the same shape! Got {reference_array2d.shape} and {image_array2d.shape}"
+    assert image_array2d.ndim == 2, f"Input images must be 2D arrays! Got {image_array2d.shape}."
     reference_array2d_in = reference_array2d
     if kernel > 0:
         reference_array2d = convolve_image(reference_array2d, sigma=kernel)
@@ -366,6 +368,7 @@ def crop_to(image_array2d: np.ndarray, shape:tuple[int]) -> np.ndarray:
     shape : tuple[int]
         Desired shape of the output image (ny, nx). Must be smaller than the input image shape, and respect
         the same parity (even or odd) as the input image shape, for each dimension.
+        Shape can also be given as an integer (square shape) or a numpy array.
     
     Returns
     -------
@@ -374,12 +377,17 @@ def crop_to(image_array2d: np.ndarray, shape:tuple[int]) -> np.ndarray:
     """
     if isinstance(shape, int):
         shape = (shape, shape)
+    if isinstance(shape, np.ndarray):
+        if shape.ndim < 2 and shape.size == 2:
+            shape = tuple(shape.flatten())
+        else:
+            shape = shape[-2:]
 
     ny, nx = image_array2d.shape[-2:]
     sy, sx = shape
 
-    assert sy <= ny and sx <= nx
-    assert sy % 2 == ny % 2 and sx % 2 == nx % 2
+    assert sy <= ny and sx <= nx, f"Desired shape must be smaller than the input image shape! Got {shape} and {image_array2d.shape[-2:]}"
+    assert sy % 2 == ny % 2 and sx % 2 == nx % 2, f"Desired shape must have the same parity as the input image shape! Got {shape} and {image_array2d.shape[-2:]}"
 
     cy, cx = ny // 2, nx // 2
     hy, hx = sy // 2, sx // 2

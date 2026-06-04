@@ -5,7 +5,7 @@ from scipy.signal import fftconvolve
 from .psf_utils import get_psf
 from oakley import *
 from .fft_utils import shift_image, find_star_position
-from .plot_utils import get_r_arcsec, get_xy_arcsec
+from .rgrid import RGrid
 
 
 # ------------- #
@@ -33,7 +33,7 @@ def _get_kernel(psf_or_filter):
     return psf
 
 
-def get_radial_profile(image_array2d:np.ndarray, star_array2d:np.ndarray = None, r_array:np.ndarray = None, aggregate_func=np.std, pixel2arcsec:float = 0.11, stop_at_edge:bool = True, bin_size:float = 1) -> tuple[np.ndarray, np.ndarray]:
+def get_radial_profile(image_array2d:np.ndarray, r_array:np.ndarray = None, aggregate_func=np.nanstd, pixel2arcsec:float = 0.11, stop_at_edge:bool = True, bin_size:float = 1) -> tuple[np.ndarray, np.ndarray]:
     """
     Compute the radial profile of a 2D image array using a specified aggregation function. 
 
@@ -41,8 +41,6 @@ def get_radial_profile(image_array2d:np.ndarray, star_array2d:np.ndarray = None,
     ----------
     image_array2d : np.ndarray
         2D image array from which to compute the radial profile.
-    star_array2d : np.ndarray, optional
-        2D image array of the star for centering purposes. If None, assumes the star is at the center of the image (default is None).
     r_array : np.ndarray, optional
         1D array of radial distances bins for the radial profile estimation (in arcseconds). If None, the pixel scale defines the bins (default is None).
     aggregate_func : function, optional
@@ -58,15 +56,15 @@ def get_radial_profile(image_array2d:np.ndarray, star_array2d:np.ndarray = None,
     -------
     tuple[np.ndarray, np.ndarray]
         radii and corresponding aggregated values.
-    """
-    # 0. Find star position
-    if star_array2d is not None:
-        x, y = find_star_position(star_array2d, centered=True, pixel2arcsec=pixel2arcsec)
-    else:
-        x, y = 0.0, 0.0  # assume centered
     
+    Notes
+    -----
+    The star is assumed to be at the center of the image.
+    """
+    rgrid = RGrid.from_image(image_array2d).to_pixel()
     # 1. Get radial distance value for each pixel
-    R = get_r_arcsec(image_array2d, pixel2arcsec=pixel2arcsec, star_pos_arcsec=(x, y))
+    R = rgrid.rr * pixel2arcsec  # in arcseconds or pixels
+    # depending on what is in input
     
     # 2. Sort pixels by radius
     r_flat = R.flatten()
@@ -76,9 +74,7 @@ def get_radial_profile(image_array2d:np.ndarray, star_array2d:np.ndarray = None,
     img_sorted = img_flat[sort_indices]
     
     # stop r_sorted at edge of image
-    x_arr, y_arr = get_xy_arcsec(image_array2d)
-    x_arr -= x
-    y_arr -= y
+    x_arr, y_arr = rgrid.xx, rgrid.yy
     r_image_edge = np.min([np.abs(x_arr).max(), np.abs(y_arr).max()])  # in arcseconds
     if stop_at_edge:
         max_r = r_image_edge
@@ -128,8 +124,9 @@ def get_radial_profile_2D(r_arcsec:np.ndarray, profile_1d:np.ndarray, image_arra
         2D array with the x,y coordinates (in arcseconds) and the corresponding 2D profile values. Apply flatten() to get 1D arrays.
     """
     # 1. Get the x,y arcsec coordinates
-    XX, YY = get_xy_arcsec(image_array2d, pixel2arcsec=pixel2arcsec, meshgrid=True)
-    RR = np.sqrt(XX**2 + YY**2)
+    rgrid = RGrid.from_image(image_array2d).to_pixel()
+    XX, YY = rgrid.xx * pixel2arcsec, rgrid.yy * pixel2arcsec  # in arcseconds
+    RR = rgrid.rr * pixel2arcsec  # in arcseconds, radial distance of each pixel
     
     # 2. Loop over all pixels and assign value by interpolating the 1D profile (nan if outside range)
     profile_2d = np.full_like(RR, np.nan)
@@ -464,32 +461,36 @@ def get_detlim_curve(
 
 # just for comparison
 
-def get_aperture_snr(
+def get_aperture_kernel(
     image_array2d: np.ndarray,
-    target_mask:np.ndarray = None,
-    aperture_radius_pixels:float = 1.0
+    aperture_radius_pixels: float = 5.0
 ):
     """
-    Calculate the SNR of an image by summing flux inside an aperture and estimating
-    the noise from the azimutal standard deviation profile.
+    Returns a Heavyside kernel with the specified radius
+    in pixels. This can then be passed to the `get_snr`
+    functions for noise maps.
     """
-    # 1. Get aperture radius
-    #lamda_over_D = FilterProfileMIRI(filter).get_lambda_over_D()
-    
-    # 2. Define aperture kernel
-    psf = np.ones((255, 255), dtype=float)
-    RR = get_r_arcsec(psf, pixel2arcsec=1.0)
+    rgrid = RGrid.from_image(image_array2d).to_pixel()
+    RR = rgrid.rr # in pixels
     kernel = (RR <= aperture_radius_pixels).astype(float)
-    
-    signal = fftconvolve(image_array2d, kernel, mode='same')
-    
-    # compute the noise map
-    r, rp = get_radial_profile(np.where(target_mask, np.nan, image_array2d), aggregate_func=np.nanstd, bin_size = 3)
-    r, rp2d = get_radial_profile_2D(r, rp, image_array2d) # rp2d is sigma
-    noise_map = fftconvolve(rp2d**2, kernel**2, mode='same')**0.5
-    
-    snr_map = signal / noise_map
-    return snr_map
+    return kernel
+
+def get_gaussian_kernel(
+    image_array2d: np.ndarray,
+    sigma_pixels: float = 5.0
+):
+    """
+    Returns a Gaussian kernel with the specified standard
+    deviation in pixels. This can then be passed to the
+    `get_snr` func
+    tions for noise maps.
+    """
+    rgrid = RGrid.from_image(image_array2d).to_pixel()
+    RR = rgrid.rr # in pixels
+    kernel = np.exp(-0.5 * (RR / sigma_pixels)**2)
+    return kernel
+
+
 
 
 

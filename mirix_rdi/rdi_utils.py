@@ -4,14 +4,13 @@ import numpy as np
 from .bkgsub_utils import remove_background
 from .fft_utils import align_image, remove_bad_pixel, fill_nans_image, apply_rdi
 
-from .plot_utils import get_xy_arcsec, get_r_arcsec
+
 from scipy.optimize import lsq_linear
 
 import numpy as np
 from oakley import *
 from kneed import KneeLocator
 from .fft_utils import remove_bad_pixel, fill_nans_image, align_image, find_star_position
-from .plot_utils import get_r_arcsec, get_theta_arcsec, get_xy_arcsec
 from .bkgsub_utils import remove_background
 
 from typing import Literal
@@ -56,44 +55,6 @@ def get_rdi_lastfit_params(rdi_type:Literal['brdi', 'mrdi', 'pca']) -> dict:
     If sharpness is 0 both are identical.
     """
     return rdi_lastfit_params.get(rdi_type, {})
-
-
-
-def get_radial_mask(science_image:np.ndarray, radius_arcsec:float, pixel2arcsec:float = 0.11, coords:list = None) -> np.ndarray:
-    """
-    Generate a circular mask for a given radius.
-    
-    Parameters
-    ----------
-    science_image : np.ndarray
-        The science image, with the star (used for centering). Do not input the residuals!! If you want the 
-        center of the image, input all zeros.
-    radius_arcsec : float
-        Radius in arcseconds for the circular mask.
-    pixel2arcsec : float, optional
-        Pixel scale in arcseconds/pixel, by default 0.11. If set to 1, radius_arcsec is interpreted as pixels.
-    coords : list, optional
-        Coordinates to center the mask on (this disables automatic star finding). Must be a tuple or list of (x_arcsec, y_arcsec), by default None.
-        `[0,0]` is the image center.
-        
-    Returns
-    -------
-    np.ndarray
-        Boolean mask with True inside the radius and False outside. To use for `apply_mrdi` and `apply_brdi`.
-    """
-    if coords is not None:
-        assert len(coords) == 2, "coords must be a tuple or list of (x_arcsec, y_arcsec)"
-        star_x, star_y = coords
-    else:
-        try:
-            star_x, star_y = find_star_position(science_image, centered=True, pixel2arcsec=pixel2arcsec)
-        except:
-            Message("Could not find star position. Assuming star is at image center.", "?")
-            star_x, star_y = 0, 0
-
-    RR = get_r_arcsec(science_image, pixel2arcsec=pixel2arcsec, star_pos_arcsec=(star_x, star_y))
-    mask = RR <= radius_arcsec
-    return mask
 
 
 
@@ -312,101 +273,6 @@ def apply_brdi(
 # --------------- #
 # !-- PCA RDI --! #
 # --------------- #
-
-
-def get_pca_masks(
-    science_image:np.ndarray,
-    reference_images:list[np.ndarray],
-    l_over_D_arcsec:float = 0.5,
-    radial_bins_tries:list[float] = [1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 377, 610, 987],
-    pizza_slices:int = 6,
-) -> list[np.ndarray]:
-    """
-    Generate PCA masks based on radial and angular divisions of the image.
-    
-    Parameters
-    ----------
-    science_image : np.ndarray
-        The science image to process (necessary to know the shape).
-    reference_images : list[np.ndarray]
-        List of reference images to use for RDI (necessary to know the number of references).
-    l_over_D_arcsec : float, optional
-        The lambda/D value in arcseconds, by default 0.5 (approx value for MIRI)
-    radial_bins_tries : list[float], optional
-        List of multiples of lambda/D to try for radial bin edges, by default [1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 377, 610, 987]
-    pizza_slices : int, optional
-        Number of angular divisions (pizza slices) to create, by default 6. If set to 1, no angular division is performed. Angular divisions are only performed for radial bins beyond the first one, assumed to be isotropic.
-    """
-    
-    # 1. Check references
-    assert isinstance(reference_images, list), "reference_images must be a list of images (os a list of numpy arrays)!"
-    assert isinstance(reference_images[0], np.ndarray), "reference_images must be a list of images (os a list of numpy arrays)!"
-    assert all([img.shape == science_image.shape for img in reference_images]), "All images must have the same shape!"
-    
-    # 2. Define masks (aim for 1.1 lambda/D unit width, have at least 2 times more pixels than references in each mask)
-    n_references = len(reference_images)
-    RR = get_r_arcsec(science_image)
-    DD = get_theta_arcsec(science_image) # between -pi and +pi
-    assert n_references < science_image.size / 2, "There are too many reference images compared to the number of pixels!"
-    l_over_D_arcsec *= 1.1 # empirically better
-    
-    masks = []
-    
-    # 3. Create Pizza slices
-    pizza_slice_masks = []
-    if pizza_slices > 1:
-        for pizza_slice in range(pizza_slices):
-            theta_min = 2*np.pi / pizza_slices * pizza_slice - np.pi
-            theta_max = 2*np.pi / pizza_slices * (pizza_slice + 1) - np.pi
-            if pizza_slice == pizza_slices - 1:
-                theta_max += 1e-3  # ensure we cover the full circle
-            pizza_slice_masks.append(
-                (DD >= theta_min) & (DD < theta_max)
-            )
-    else:
-        pizza_slice_masks.append(np.ones_like(science_image, dtype=bool))
-        
-    # 4. Create radial bins
-    # choose first radial area so that it contains at least 2 * n_references pixels
-    # pick a multiple of l/D always
-    radial_bins = [0]
-    for i in radial_bins_tries: # idk why but makes sense to me
-        r_max = i * l_over_D_arcsec
-        mask = (RR >= radial_bins[-1]) & (RR < r_max)
-        if len(radial_bins) == 1: # first bin is isotropic
-            if np.sum(mask) >= 2 * n_references:
-                radial_bins.append(r_max)
-        else:
-            if np.sum(mask) >= 2 * n_references * 6: # account for pizza slices
-                radial_bins.append(r_max)
-        if i*l_over_D_arcsec > np.max(RR):
-            break
-    # remove all bins higher than max x or max y
-    X,Y = get_xy_arcsec(science_image)  
-    max_r = min(np.max(np.abs(X)), np.max(np.abs(Y)))
-    radial_bins = [rb for rb in radial_bins if rb < max_r*0.9] # let's keep some margin for the last bin  
-    
-        
-    radial_bins[-1] = np.max(RR) + 1e-3 # ensure we cover the full image
-    radial_masks = [(RR >= radial_bins[i]) & (RR < radial_bins[i+1]) for i in range(len(radial_bins)-1)]
-    
-    # 5. Combine pizza slices and radial bins
-    for i, radial_mask in enumerate(radial_masks):
-        if i == 0:
-            masks.append(radial_mask)  # first mask is isotropic
-        else:
-            for pizza_slice_mask in pizza_slice_masks:
-                masks.append(radial_mask & pizza_slice_mask)
-    
-    return masks
-    
-    
-    
-    
-    
-    
-    
-    
 
 
 def apply_pca(

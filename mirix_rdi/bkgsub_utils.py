@@ -2,11 +2,11 @@
 import numpy as np
 from oakley import Message
 from .fft_utils import shift_image, rotate_image, align_image, apply_rdi
-from .plot_utils import get_xy_arcsec
 from .decorators import check_imports
 from oplanet import SFilter, get_star_coords
 import datetime
 from .conversion_utils import convert_jy_to_wm2m, convert_Mjysr_to_jypxl
+from .rgrid import RGrid
 
 # ----------------------- #
 # !-- Bkg Subtraction --! #
@@ -29,17 +29,19 @@ def remove_background(image_array2d:np.ndarray, radial_percentile = 0.9) -> np.n
         Background-subtracted image as a 2D array.
     """
     # 1. Compute radial distance in each pixel
-    XX, YY = get_xy_arcsec(image_array2d, pixel2arcsec=1.0, meshgrid=True)
-    RR = np.sqrt(XX**2 + YY**2)
+    RR = RGrid.from_image(image_array2d).rr
     
     # 2. Select only 90th percentile
     mask = RR >= np.quantile(RR, radial_percentile)
     
     # 3. Compute background through histogram
-    pixels = image_array2d[mask].flatten()
-    background_level = np.nanquantile(pixels, 0.5)
-
-    return image_array2d - background_level
+    original_shape = image_array2d.shape
+    image_array2d = image_array2d.reshape(-1, *original_shape[-2:]) # add batch dim
+    pixels = image_array2d[:, mask].reshape(image_array2d.shape[0], -1) # select only corner pixels
+    background_level = np.nanquantile(pixels, 0.5, axis=-1) # compute median of corner pixels
+    output_image = image_array2d - background_level.reshape(-1, 1, 1) # subtract background and reshape for broadcasting
+    output_image = output_image.reshape(original_shape) # reshape back to original shape
+    return output_image
 
 
 def remove_background_2dquantiles(image_array2d:np.ndarray, quantile:float = 0.5) -> np.ndarray:
@@ -95,7 +97,8 @@ def remove_detector_artifacts(reference_image2d:np.ndarray, science_image2d:np.n
         residuals = ref_bkgsub
     
     # 4. Fit linear model to residuals
-    X, Y = get_xy_arcsec(residuals, pixel2arcsec=1.0, meshgrid=True)
+    rgrid = RGrid.from_image(reference_image2d)
+    X, Y = rgrid.xx, rgrid.yy
     A = np.vstack([X.flatten(), Y.flatten(), np.ones_like(X.flatten())]).T # ax + by + c
     b = residuals.flatten()
     coeffs, _, _, _ = np.linalg.lstsq(A, b, rcond=None)
@@ -222,7 +225,6 @@ def get_photon_noise(image_array2d:np.ndarray, filter:str, exposure_time:float) 
 
 if __name__ == "__main__":
     from .psf_utils import get_psf
-    from .plot_utils import plot_image2d
     from oplanet import *
 
     Message.title("Real obs sim")
@@ -258,13 +260,14 @@ if __name__ == "__main__":
         "Relative error on flux": (measured_flux - flux_jy) / flux_jy
     })
 
+    rgrid = RGrid.from_image(image)
     import matplotlib.pyplot as plt
     plt.figure(figsize=(10, 5))
     plt.subplot(1, 2, 1)
-    plot_image2d(image)
+    rgrid.plot(image)
     plt.title("Original Image with Background")
     plt.subplot(1, 2, 2)
-    plot_image2d(bkgsub_image)
+    rgrid.plot(bkgsub_image)
     plt.title("Background Subtracted Image")
     plt.show()
 

@@ -663,7 +663,7 @@ class JFits:
             ignore_shape=True # because the shape will change after cropping
         )
 
-    def shift(self, dx:float, dy: float, no_fractional:bool = False):
+    def shift(self, dx:float, dy: float, no_subpix:bool = False):
         """
         Shift the data by (dx, dy) pixels.
         Positive dx shifts to the right, positive dy shifts down.
@@ -672,18 +672,18 @@ class JFits:
         ----------
         dx, dy: float
             The shift in pixels. Can be fractional.
-        no_fractional: bool
+        no_subpix: bool
             If True, only apply the integer part of the shift, and ignore the fractional part.
         """
-        if not no_fractional:
+        if not no_subpix:
             if 'DQ' in self.hdul:
                 del self.hdul['DQ'] # after interpolation, data quality no longer makes sense.
         from .fft_utils import shift_image
         self.apply(
-            lambda data: shift_image(data, dx=dx, dy=dy, no_fractional = no_fractional),
+            lambda data: shift_image(data, dx=dx, dy=dy, no_subpix = no_subpix),
         )
 
-    def center(self, no_fractional:bool = True):
+    def center(self, no_subpix:bool = True):
         """
         Center the star in the image using a 2D gaussian fit.
         """ 
@@ -694,19 +694,19 @@ class JFits:
             image_center = self.image_center
             coronagraph_center = np.array(self.miri_coronagraph_centers[self.filter.upper()])
             dx, dy = coronagraph_center - image_center
-            self.shift(dx, dy, no_fractional=no_fractional)
-            applied_dx, applied_dy = dx, dy if not no_fractional else (int(np.round(dx)), int(np.round(dy)))
+            self.shift(dx, dy, no_subpix=no_subpix)
+            applied_dx, applied_dy = dx, dy if not no_subpix else (int(np.round(dx)), int(np.round(dy)))
             # replace dictionnary so that center can't be applied twice
             self.miri_coronagraph_centers[self.filter.upper()] = coronagraph_center - np.array((applied_dx, applied_dy))
 
         from .fft_utils import find_star_position
         dx, dy = find_star_position(self.data, centered = True)
-        self.shift(-dx, -dy, no_fractional=no_fractional)
+        self.shift(-dx, -dy, no_subpix=no_subpix)
 
     def align(
         self,
         image_array2d:np.ndarray,
-        no_fractional:bool = True,
+        no_subpix:bool = True,
         max_shift: int = None,
         auto_initialize:bool = False
     ):
@@ -717,7 +717,7 @@ class JFits:
         ----------
         image_array2d: np.ndarray
             A 2D image to which the present image will be aligned, for optimal RDI.
-        no_fractional: bool
+        no_subpix: bool
             If True, only apply the integer part of the shift, and ignore the fractional part.
         max_shift: int
             The maximum shift in pixels to apply. If the optimal shift is larger than this, it
@@ -730,7 +730,7 @@ class JFits:
         assert self.ndim == 2, "Alignement is only implemented for 2D images."
         from .fft_utils import get_optimal_shift
         dx, dy = get_optimal_shift(image_array2d, self.data, max_shift=max_shift, auto_initialize=auto_initialize)
-        self.shift(dx, dy, no_fractional=no_fractional)
+        self.shift(dx, dy, no_subpix=no_subpix)
 
 
     def align2north(
@@ -1204,7 +1204,7 @@ class JFits:
                 coronagraph_center = np.array(self.miri_coronagraph_centers[self.filter.upper()])
                 dx, dy = coronagraph_center - image_center
                 from .fft_utils import shift_image
-                psf = shift_image(psf, dx=dx, dy=dy, no_fractional=False)
+                psf = shift_image(psf, dx=dx, dy=dy, no_subpix=False)
                 psf = align_image(psf, self.data, auto_initialize=False)
         return psf
 
