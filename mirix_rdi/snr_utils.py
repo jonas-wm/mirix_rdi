@@ -33,7 +33,7 @@ def _get_kernel(psf_or_filter):
     return psf
 
 
-def get_radial_profile(image_array2d:np.ndarray, r_array:np.ndarray = None, aggregate_func=np.nanstd, pixel2arcsec:float = 0.11, stop_at_edge:bool = True, bin_size:float = 1) -> tuple[np.ndarray, np.ndarray]:
+def get_radial_profile(image_array2d:np.ndarray, r_array:np.ndarray = None, aggregate_func=np.nanstd, pixel2arcsec:float = 0.11, stop_at_edge:bool = True, bin_size:float = 5) -> tuple[np.ndarray, np.ndarray]:
     """
     Compute the radial profile of a 2D image array using a specified aggregation function. 
 
@@ -50,7 +50,8 @@ def get_radial_profile(image_array2d:np.ndarray, r_array:np.ndarray = None, aggr
     stop_at_edge : bool, optional
         If True, stops the radial profile at the edge of the image (default is True). Helps avoiding corner effects.
     bin_size : float, optional
-        Size of the radial bins relative to pixel scale. By default 1 (i.e., bins of 1 pixel2arcsec).
+        Size of the radial bins. By default 5 (i.e., bins of 5 pixels).
+        Always in pixels.
 
     Returns
     -------
@@ -64,6 +65,7 @@ def get_radial_profile(image_array2d:np.ndarray, r_array:np.ndarray = None, aggr
     rgrid = RGrid.from_image(image_array2d).to_pixel()
     # 1. Get radial distance value for each pixel
     R = rgrid.rr * pixel2arcsec  # in arcseconds or pixels
+    bin_size = bin_size * pixel2arcsec # convert to arcseconds
     # depending on what is in input
     
     # 2. Sort pixels by radius
@@ -74,7 +76,7 @@ def get_radial_profile(image_array2d:np.ndarray, r_array:np.ndarray = None, aggr
     img_sorted = img_flat[sort_indices]
     
     # stop r_sorted at edge of image
-    x_arr, y_arr = rgrid.xx, rgrid.yy
+    x_arr, y_arr = rgrid.xx * pixel2arcsec, rgrid.yy * pixel2arcsec
     r_image_edge = np.min([np.abs(x_arr).max(), np.abs(y_arr).max()])  # in arcseconds
     if stop_at_edge:
         max_r = r_image_edge
@@ -85,7 +87,7 @@ def get_radial_profile(image_array2d:np.ndarray, r_array:np.ndarray = None, aggr
     # 3. Define radial bins
     if r_array is None:
         r_bins = np.arange(
-            pixel2arcsec *1.5 * bin_size, max_r, pixel2arcsec * bin_size # skip first pixels, this is the star,we don't care anyway
+            1.5 * bin_size, max_r, bin_size # skip first pixels, this is the star,we don't care anyway
         )
         r_bins = np.concatenate(([0.0], r_bins))
     else:
