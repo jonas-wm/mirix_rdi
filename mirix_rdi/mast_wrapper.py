@@ -221,7 +221,7 @@ def jwst_download(
                     # 2. Collapse along integration dimension
                     if not os.path.isfile(out_filepath):
                         jfits = JFits(in_filepath)
-                        jfits = jfits.collapsed(dim = -3)
+                        jfits = jfits.collapsed(dim = 0)
                         jfits.save(out_filepath)
                 filepaths = out_filepaths
             _from = "grp"
@@ -302,12 +302,9 @@ def jwst_download(
         # 4. Combine the segments for each observation ID
         combined_filepaths = []
         for obs_ID, uid_filepaths in ProgressBar(obs_ids_2_filepaths.items(), size=len(obs_ids_2_filepaths)):
-            Message(f"ObsID: {obs_ID}").list(uid_filepaths)
-            Message(f"Segment IDs:").list([JFits.get_segment_number(filepath) for filepath in uid_filepaths])
-            Message(f"Segment IDs: {[JFits(filepath).segment_index for filepath in uid_filepaths]}") # check that the segment indices are correct and in the right order, as sometimes the segment numbers in the file names are wrong
             jfits_combined = JFits.concatenate_segments(
                 [JFits(filepath) for filepath in uid_filepaths],
-                int_dim = None if _to in ["grp", "cal"] else 0
+                int_dim = None if _to in ["grp", "cal", "rate"] else 0
             )
             out_filepath = os.path.join(
                 output_folder,
