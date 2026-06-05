@@ -522,7 +522,7 @@ def get_localstd_map(
         subtracted out.
     window_size : int, default=15
         Size of the square window over which to compute the local noise estimate. Should be
-        about `lambda/D` in pixels, so this should more or less correspond to the wavelength
+        about `lambda/D` in pixels, so this should more or less correspond to 2/3rd of the wavelength
         in microns.
 
     Returns
