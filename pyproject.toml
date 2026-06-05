@@ -15,14 +15,14 @@ dependencies = [
     "matplotlib",
     "pandas",
     "scipy",
-    "astropy"
+    "astropy",
     
     # Personal Libraries
     "oakley",
     "oplanet",
 ]
 
-[project.optional-dependancies]
+[project.optional-dependencies]
 full = [
     "jwst",
     "stpsf",

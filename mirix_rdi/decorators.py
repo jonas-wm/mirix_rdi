@@ -70,10 +70,10 @@ def check_imports(*package_names):
             try:
                 __import__(package_name)
             except ImportError:
-                xrdi_str = f"`{cstr('xrdi_toolkit').green()}`"
+                xrdi_str = f"`{cstr('mirix_rdi').green()}`"
                 pip_command = cstr(f"pip install {package_name}").yellow()
                 pip_command = f"`{pip_command}`"
-                pip_command_xrdi = cstr("pip install xrdi_toolkit[full]").yellow()
+                pip_command_xrdi = cstr("pip install mirix_rdi[full]").yellow()
                 pip_command_xrdi = f"`{pip_command_xrdi}`"
 
                 Message(f"Package '{package_name}' is not available. Please install it to use this function.", "!").par(

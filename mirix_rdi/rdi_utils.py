@@ -3,13 +3,12 @@ from oakley import Message
 import numpy as np
 from .bkgsub_utils import remove_background
 from .fft_utils import align_image, remove_bad_pixels, fill_nans_image, apply_rdi
-
+from .decorators import check_imports
 
 from scipy.optimize import lsq_linear
 
 import numpy as np
 from oakley import *
-from kneed import KneeLocator
 from .fft_utils import remove_bad_pixels, fill_nans_image, align_image, find_star_position
 from .bkgsub_utils import remove_background
 
@@ -211,7 +210,7 @@ def apply_brdi(
 # !-- PCA RDI --! #
 # --------------- #
 
-
+@check_imports("kneed")
 def apply_pca(
     science_image:np.ndarray,
     reference_images:list[np.ndarray],
@@ -276,6 +275,7 @@ def apply_pca(
             U, S, VT = np.linalg.svd(X_centered, full_matrices=False)
             
             # 3. Find optimal number of components using the elbow method
+            from kneed import KneeLocator
             knee = KneeLocator(range(len(S)), S, curve='convex', direction='decreasing')
             k = knee.knee
             rdi_lastfit_params["pca"]["knee_points"].append(k)
