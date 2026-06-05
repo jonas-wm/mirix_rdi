@@ -1,7 +1,7 @@
 
 
 # 1. Background utils
-from .bkgobj_utils import remove_bkg_objects
+from .bkgobj_utils import extend_mask, find_sources, fill_areas_with_rotations, get_perimeter
 from .bkgsub_utils import remove_background, get_jwst_background, get_photon_noise
 
 # 2. Conversion utils
@@ -35,6 +35,7 @@ from .snr_utils import get_snr
 from .snr_utils import get_radial_profile, get_radial_profile_2D
 from .snr_utils import get_detlim_map, get_detlim_curve
 from .snr_utils import get_gaussian_kernel, get_aperture_kernel
+from .snr_utils import get_localstd_map
 
 # 10. Grid
 from .rgrid import RGrid

@@ -402,7 +402,11 @@ class RGrid:
             qmax = 1 - qmin
         if qmax is not None and qmin is None:
             qmin = 1 - qmax
-        
+        if symmetric_colorbar and vmin is None and vmax is not None:
+            vmin = -vmax
+        if symmetric_colorbar and vmax is None and vmin is not None:
+            vmax = -vmin
+            
         # set colorbar range
         vmin = np.nanquantile(Z, qmin) if vmin is None else vmin
         vmax = np.nanquantile(Z, qmax) if vmax is None else vmax
@@ -530,27 +534,20 @@ class RGrid:
         plt.yscale("log")
         plt.grid(which='both', ls='--', alpha=0.5)
         plt.xlim(left=0)
-        
-        # add a twin y axis in contrast scale if requested
+
         if contrast_scale is not None:
             ax1 = plt.gca()
-            ax2 = ax1.twinx()
 
-            # 1) make the twin use the same scale and limits
-            ax2.set_yscale("log")
-            ax2.set_ylim(ax1.get_ylim())
-
-            # 2) dynamic formatter: show flux/contrast_scale
-            def contrast_formatter(val, pos):
-                # val is the axis tick value (same units as ax1)
-                return f"{val/contrast_scale:.1e}"
+            # thank you gemini <3
+            def forward(x):
+                return x / contrast_scale
+            def backward(x):
+                return x * contrast_scale
             
-            from matplotlib import ticker as mticker
-            ax2.yaxis.set_major_formatter(mticker.FuncFormatter(contrast_formatter))
-
+            ax2 = ax1.secondary_yaxis('right', functions=(forward, backward))
+            ax2.set_yscale("log")
             ax2.set_ylabel("Contrast")
-            # set current axis back to ax1
-            plt.sca(ax1)
+            plt.sca(ax1)  # set back the current axis to the original one, in case the user wants to plot something else on it after
                 
 
     def make_gif(

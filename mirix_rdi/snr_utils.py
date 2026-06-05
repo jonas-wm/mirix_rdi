@@ -217,7 +217,6 @@ def get_noise_map(
     return noise_map
 
 
-
 # -------------- #
 # !-- Signal --! #
 # -------------- #
@@ -405,11 +404,13 @@ def get_detlim_map(
     psf = _get_kernel(psf_or_filter)
     
     # 2. Get local noise estimate
+    r, rp = get_radial_profile(np.where(np.isnan(image_array2d), np.nan, image_array2d), aggregate_func=np.nanstd, bin_size = 3)
+    r, rp2d = get_radial_profile_2D(r, rp, image_array2d) # rp2d is sigma
+    # these will be used as PSF weights
+    
     if input_is_noise_map:
         noise_map = image_array2d
     else:
-        r, rp = get_radial_profile(np.where(np.isnan(image_array2d), np.nan, image_array2d), aggregate_func=np.nanstd, bin_size = 3)
-        r, rp2d = get_radial_profile_2D(r, rp, image_array2d) # rp2d is sigma
         noise_map = rp2d
 
     # 3. Get the weights for the variance-weighted convolution
@@ -495,7 +496,69 @@ def get_gaussian_kernel(
 
 
 
+# -------------------- #
+# !-- Custom Noise --! #
+# -------------------- #
 
+from scipy.signal import convolve2d
 
+def get_localstd_map(
+    image_array2d: np.ndarray,
+    image_for_mean: np.ndarray = None,
+    window_size: int = 15
+):
+    """
+    Instead of computing the azimutal std and projecting the resulting 1D profile,
+    tries to compute a local noise estimate by looking, over small patches of 
+    size `window_size`, the average distance from the azimutal mean.
 
+    Parameters
+    ----------
+    image_array2d : np.ndarray
+        2D array representing the image.
+    image_for_mean : np.ndarray, optional
+        2D array representing the image to be used for computing the azimutal mean.
+        If None, `image_array2d` is used. Put here a version of the image with sources
+        subtracted out.
+    window_size : int, default=15
+        Size of the square window over which to compute the local noise estimate. Should be
+        about `lambda/D` in pixels, so this should more or less correspond to the wavelength
+        in microns.
+
+    Returns
+    -------
+    np.ndarray
+        2D array representing the local noise estimate.
+    """
+    
+    assert window_size % 2 == 1, "Window size must be odd"
+    if image_for_mean is None:
+        image_for_mean = image_array2d
+    assert image_for_mean.shape == image_array2d.shape, "image_for_mean must have the same shape as image_array2d"
+    
+    # 1. Compute azimutal mean
+    r, azimutal_mean = get_radial_profile(
+        image_for_mean,
+        aggregate_func=np.nanmean,
+    )
+    _, azimutal_mean2D = get_radial_profile_2D(r, azimutal_mean, image_array2d)
+
+    # 2. Subtract azimutal mean from image
+    residuals = image_array2d - azimutal_mean2D
+
+    # 3. Define the kernel mask
+    yy, xx = np.indices((window_size, window_size))
+    cy = (window_size - 1) // 2
+    cx = (window_size - 1) // 2
+
+    rr = np.sqrt((xx - cx)**2 + (yy - cy)**2)
+    circular_kernel = rr < window_size // 2
+    circular_kernel = circular_kernel.astype(float)
+    circular_kernel /= circular_kernel.sum()
+
+    # 4. Convolved squared residuals with kernel
+    squared_residuals = residuals**2
+    local_variance = convolve2d(squared_residuals, circular_kernel, mode='same', boundary='symm')
+    local_std = np.sqrt(local_variance)
+    return local_std
 

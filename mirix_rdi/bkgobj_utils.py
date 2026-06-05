@@ -106,7 +106,7 @@ def find_sources(
     # 1. Compute SNR
     snr_map = get_snr(
         image_array2d=image_array2d,
-        filter=filter
+        psf_or_filter=filter
     )
 
     # 2. Regions with SNR above the treshold
@@ -168,36 +168,3 @@ def fill_areas_with_rotations(
         rotated = np.rot90(image_array2d, k=k)
         image_array2d[nan_mask] = rotated[nan_mask]
     return image_array2d
-
-
-def remove_bkg_objects(
-    image_array2d: np.ndarray,
-    filter:str
-) -> np.ndarray:
-    """
-    Locates background objects, removes them, and replaces them with
-    pixels taken from rotated versions of the image, to preserve the 
-    noise level.
-
-    Parameters
-    ----------
-    image_array2d : np.ndarray
-        Residuals to be cleaned.
-    filter : str
-        Filter name. Used in SNR computation to generate a synthetic PSF.
-    
-    Returns
-    -------
-    np.ndarray
-        Cleaned residuals.
-    """
-    source_masks = find_sources(
-        image_array2d=image_array2d,
-        filter=filter
-    )
-    source_masks = [
-        extend_mask(mask, n_pixels=3) for mask in source_masks
-    ]
-    for mask in source_masks:
-        image_array2d[mask] = np.nan
-    return fill_areas_with_rotations(image_array2d)

@@ -12,6 +12,11 @@ from .decorators import check_imports, check_paths
 from typing import Literal
 from .rgrid import RGrid
 
+from astropy.wcs import FITSFixedWarning
+import warnings
+
+warnings.simplefilter("ignore", FITSFixedWarning)
+
 import oplanet
 
 
