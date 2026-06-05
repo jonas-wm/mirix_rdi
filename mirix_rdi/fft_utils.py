@@ -196,10 +196,10 @@ def apply_rdi(image_array2d:np.ndarray, reference_array2d:np.ndarray, mask: np.n
         mask = np.ones_like(image_array2d, dtype=bool)
 
     if allow_intercept:
-        image_array2d = image_array2d - np.mean(image_array2d[mask])
-        reference_array2d = reference_array2d - np.mean(reference_array2d[mask])
+        image_array2d = image_array2d - np.nanmean(image_array2d[mask])
+        reference_array2d = reference_array2d - np.nanmean(reference_array2d[mask])
 
-    scale_factor = np.sum(image_array2d[mask] * reference_array2d[mask]) / np.sum(reference_array2d[mask]**2)
+    scale_factor = np.nansum(image_array2d[mask] * reference_array2d[mask]) / np.nansum(reference_array2d[mask]**2)
     return image_array2d - scale_factor * reference_array2d
 
 
@@ -228,6 +228,7 @@ def get_optimal_shift(image_array2d:np.ndarray, reference_array2d:np.ndarray, ma
     dy : float
         Optimal shift in y direction (pixels).
     """
+    assert not np.any(np.isnan(reference_array2d)), "Reference image contains NaN values! Please fill them before alignment."
     from .bkgsub_utils import remove_background
     # replace images by background subtracted images
     image_array2d = remove_background(image_array2d)
@@ -235,8 +236,8 @@ def get_optimal_shift(image_array2d:np.ndarray, reference_array2d:np.ndarray, ma
     
     # initilal guess: maximal pixel
     if auto_initialize:
-        y_image, x_image = np.unravel_index(np.argmax(image_array2d), image_array2d.shape)
-        y_ref, x_ref = np.unravel_index(np.argmax(reference_array2d), reference_array2d.shape)
+        y_image, x_image = np.unravel_index(np.nanargmax(image_array2d), image_array2d.shape)
+        y_ref, x_ref = np.unravel_index(np.nanargmax(reference_array2d), reference_array2d.shape)
         initial_dx = x_image - x_ref
         initial_dy = y_image - y_ref
         initial_guess = initial_dx, initial_dy # dx, dy, intercept
@@ -251,7 +252,7 @@ def get_optimal_shift(image_array2d:np.ndarray, reference_array2d:np.ndarray, ma
     def loss_function(dx, dy):
         shifted_reference = shift_image(reference_array2d, dx, dy)
         residuals = 0.5 * (apply_rdi(image_array2d, shifted_reference) + apply_rdi(shifted_reference, image_array2d)) # keep it symetrical!
-        return np.sum(residuals**2)
+        return np.nansum(residuals**2)
     
     result = minimize(
         lambda params: loss_function(params[0], params[1]),
@@ -343,6 +344,7 @@ def align_image(reference_array2d:np.ndarray, image_array2d:np.ndarray, kernel:f
     np.ndarray
         Aligned reference image as a 2D array.
     """
+    assert not np.any(np.isnan(reference_array2d)), "Reference image contains NaN values! Please fill them before alignment."
     assert reference_array2d.shape == image_array2d.shape, f"Reference and science images must have the same shape! Got {reference_array2d.shape} and {image_array2d.shape}"
     assert image_array2d.ndim == 2, f"Input images must be 2D arrays! Got {image_array2d.shape}."
     reference_array2d_in = reference_array2d

@@ -654,6 +654,14 @@ class JFits:
             fill_nans_image,
             on_extensions=['SCI', 'ERR', 'VAR_POISSON', 'VAR_RNOISE', 'VAR_FLAT']
         )
+
+    def remove_background(self):
+        """Remove the background from the data, by subtracting the median of the pixels in an annulus around the star."""
+        from .bkgsub_utils import remove_background
+        self.apply(
+            remove_background,
+            on_extensions=['SCI']
+        )
     
     def remove_bad_pixels(self, threshold:float = 4.0, window_size:int = 5):
         """
@@ -728,9 +736,9 @@ class JFits:
     def align(
         self,
         image_array2d:np.ndarray,
-        no_subpix:bool = True,
+        no_subpix:bool = False,
         max_shift: int = None,
-        auto_initialize:bool = False
+        auto_initialize:bool = True
     ):
         """
         Align the star in the image to the star in the provided image.
@@ -1204,14 +1212,21 @@ class JFits:
     
     def stpsf(self) -> np.ndarray:
         """
-        Returns a synthetic PSF for the observation, to the correct position.
+        Returns a synthetic PSF for the observation, at the correct position.
         """
+        assert self.ndim == 2, "PSF generation is only implemented for 2D images."
         from .psf_utils import get_psf, crop_to
-        psf = get_psf(
-            self.filter,
-            oversample=4 if self.is_miri_coronagraphy else 1, # for coronagraphy, we need a higher oversampling to get the center right
-            downsample_factor=4 if self.is_miri_coronagraphy else 1
-        )
+
+        if hasattr(self, "_cached_psf"):
+            psf = self._cached_psf
+        else:
+            psf = get_psf(
+                self.filter,
+                oversample=4 if self.is_miri_coronagraphy else 1, # for coronagraphy, we need a higher oversampling to get the center right
+                downsample_factor=4 if self.is_miri_coronagraphy else 1
+            )
+            self._cached_psf = psf
+
         # crop to image size
         shape = self.data.shape[-2:]
         psf = crop_to(psf, shape=shape)
@@ -1221,13 +1236,9 @@ class JFits:
                 from .fft_utils import align_image
                 psf = align_image(psf, self.data)
             else:
-                # do the same centering as for the data
-                image_center = self.image_center
-                coronagraph_center = np.array(self.miri_coronagraph_centers[self.filter.upper()])
-                dx, dy = coronagraph_center - image_center
-                from .fft_utils import shift_image
-                psf = shift_image(psf, dx=dx, dy=dy, no_subpix=False)
-                psf = align_image(psf, self.data, auto_initialize=False)
+                from .fft_utils import get_optimal_shift, shift_image
+                dx, dy = get_optimal_shift(self.data, psf, auto_initialize=False)
+                psf = shift_image(psf, dx=dx, dy=dy)
         return psf
 
     
@@ -1236,7 +1247,7 @@ class JFits:
     # !-- Context Manager --! #
     # ----------------------- #
 
-    def psfsub(self):
+    def psfsub(_self):
         """
         Returns a context manager that subtracts a synthetic PSF from the data when entering,
         and adds it back when exiting, so that the original data is not modified outside of
@@ -1251,19 +1262,35 @@ class JFits:
             
             def __enter__(self):
                 from .psf_utils import get_psf
-                from .fft_utils import apply_rdi
+                from .fft_utils import apply_rdi, fill_nans_image
 
                 psf = self.jfits.stpsf()
                 residuals = apply_rdi(self.jfits.data, psf, allow_intercept=True)
-                subtracted_psf = self.jfits.data - residuals
-                self.psf = subtracted_psf - psf # the part of the PSF that is actually subtracted from the data
-                self.jfits.data -= self.psf # subtract the PSF from the data
+                subtracted_psf = self.jfits.data - residuals # this has nans now!
+                self.jfits._temp_subtracted_psf = fill_nans_image(subtracted_psf) # i don't like it very much...
+                
+                self.jfits.data -= self.jfits._temp_subtracted_psf # subtract the PSF from the data
                 return self.jfits
             
             def __exit__(self, exc_type, exc_val, exc_tb):
-                self.jfits.data += self.psf
+                self.jfits.data += self.jfits._temp_subtracted_psf
+                self.jfits._temp_subtracted_psf = None # remove the temporary attribute
 
-        return PSFSubContext(self)
+        return PSFSubContext(_self)
+    
+    def measure_flux(self) -> float:
+        """
+        Measures the flux of the star in the image by fitting a PSF
+        to the data. Not available for coronagraphic data.
+        """
+        assert not self.is_miri_coronagraphy, "Flux measurement is not implemented for coronagraphic data."
+        with self.psfsub():
+            flux = np.sum(self._temp_subtracted_psf) / np.sum(self.stpsf())
+        return flux
+
+    # ------------------ #
+    # !-- Simulation --! #
+    # ------------------ #
     
 
     # ---------- #
@@ -1458,8 +1485,10 @@ class JFits:
         assert self.ndim == 2, "Plotting is only available for 2D data."
         rgrid = RGrid.from_image(self.data)
         import matplotlib.pyplot as plt
-        plt.figure(figsize=(6, 4))
-        plt.title(f"{self.target} - {self.filter}")
+        has_active_plots = bool(plt.get_fignums())
+        if not has_active_plots:
+            plt.figure(figsize=(6, 4))
+            plt.title(f"{self.target} - {self.filter}")
         rgrid.plot(
             self.data,
             colorbar_label=f"Flux [{self.unit}]",
@@ -1472,7 +1501,8 @@ class JFits:
             colorbar_shrink=colorbar_shrink,
             symmetric_colorbar=symmetric_colorbar
         )
-        plt.show()
+        if not has_active_plots:
+            plt.show()
 
     
 

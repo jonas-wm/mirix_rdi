@@ -264,6 +264,7 @@ class RGrid:
             raise ValueError("Invalid input for image_array2d. Must be a 2D array, a tuple of (Ny, Nx), or an integer.")
         return RGrid(Nx, self.dx, Ny, self.dy, unit=self.unit, distance_pc=self.distance_pc)
 
+  
 
     def zeros(self) -> np.ndarray:
         """
@@ -279,14 +280,14 @@ class RGrid:
     
     def mask(
         self,
-        min_r:float = None,
-        max_r:float = None,
-        min_t:float = None,
-        max_t:float = None,
-        min_x:float = None,
-        max_x:float = None,
-        min_y:float = None,
-        max_y:float = None,
+        r_min:float = None,
+        r_max:float = None,
+        t_min:float = None,
+        t_max:float = None,
+        x_min:float = None,
+        x_max:float = None,
+        y_min:float = None,
+        y_max:float = None,
     ):
         """
         Returns a boolean mask of the grid, with True values where the conditions on `r, t, x, y` are satisfied.
@@ -294,21 +295,21 @@ class RGrid:
         
         Parameters
         ----------
-        min_r : float, optional
+        r_min : float, optional
             Minimum radial distance, by default None (no minimum).
-        max_r : float, optional
+        r_max : float, optional
             Maximum radial distance, by default None (no maximum).
-        min_t : float, optional
+        t_min : float, optional
             Minimum azimutal angle, by default None (no minimum).
-        max_t : float, optional
+        t_max : float, optional
             Maximum azimutal angle, by default None (no maximum).
-        min_x : float, optional
+        x_min : float, optional
             Minimum x coordinate, by default None (no minimum).
-        max_x : float, optional
+        x_max : float, optional
             Maximum x coordinate, by default None (no maximum).
-        min_y : float, optional
+        y_min : float, optional
             Minimum y coordinate, by default None (no minimum).
-        max_y : float, optional
+        y_max : float, optional
             Maximum y coordinate, by default None (no maximum).
         
         Notes
@@ -319,22 +320,22 @@ class RGrid:
         returns by `atan2`.
         """
         mask = self.ones().astype(bool)
-        if min_r is not None:
-            mask = mask & (self.rr > min_r)
-        if max_r is not None:
-            mask = mask & (self.rr <= max_r)
-        if min_t is not None:
-            mask = mask & (self.tt > min_t)
-        if max_t is not None:
-            mask = mask & (self.tt <= max_t)
-        if min_x is not None:
-            mask = mask & (self.xx > min_x)
-        if max_x is not None:
-            mask = mask & (self.xx <= max_x)
-        if min_y is not None:
-            mask = mask & (self.yy > min_y)
-        if max_y is not None:
-            mask = mask & (self.yy <= max_y)
+        if r_min is not None:
+            mask = mask & (self.rr > r_min)
+        if r_max is not None:
+            mask = mask & (self.rr <= r_max)
+        if t_min is not None:
+            mask = mask & (self.tt > t_min)
+        if t_max is not None:
+            mask = mask & (self.tt <= t_max)
+        if x_min is not None:
+            mask = mask & (self.xx > x_min)
+        if x_max is not None:
+            mask = mask & (self.xx <= x_max)
+        if y_min is not None:
+            mask = mask & (self.yy > y_min)
+        if y_max is not None:
+            mask = mask & (self.yy <= y_max)
         return mask
     
 

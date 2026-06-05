@@ -110,7 +110,7 @@ def find_sources(
     )
 
     # 2. Regions with SNR above the treshold
-    source_mask = snr_map > nsigma
+    source_mask = np.abs(snr_map) > nsigma
     
     # 3. Identify individual sources
     labeled_sources, n_sources = label(source_mask)

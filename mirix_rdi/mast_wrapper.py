@@ -112,22 +112,17 @@ def jwst_download(
     # 2. Check that the combination of _from and _to is valid
     _from = _from.lower()
     _to = _to.lower()
-    assert _from in ["uncal", "rate", "cal", "rateints", "calints"], f"_from must be one of 'uncal', 'rate', 'cal', 'rateints' or 'calints'. Got {_from}."
-    assert _to in ["uncal", "rate", "cal", "rateints", "calints", "grp"], f"_to must be one of 'uncal', 'rate', 'cal', 'rateints', 'calints' or 'grp'. Got {_to}."
-    if _to == "grp":
-        assert _from == "uncal", f"To go to 'grp', _from must be 'uncal'. Got {_from}."
-    if _to in ["rate", "cal", "rateints", "calints"]:
-        assert _from in ["uncal", "rate", "rateints", "calints"], f"To go to '{_to}', _from must be one of 'uncal', 'rate', 'rateints' ro 'calints'. Got {_from}."
-    if _from in ["rate", "rateints"]:
-        assert not _to in ["uncal", "grp"], f"To go from '{_from}', _to cannot be 'uncal' or 'grp'. Got {_to}."
-    if _from == "calints":
-        assert _to == "calints", f"To go from 'calints', _to must be 'calints'. Got {_to}."
-    if _from == "cal":
-        assert _to == "cal", f"To go from 'cal', _to must be 'cal'. Got {_to}."
-    if _to in ["rateints", "calints"]:
-        assert _from in ["uncal", "rateints", "calints"], f"To go to '{_to}', _from must be '{_to}'. Got {_from}."
-    if _to in ["rate", "cal"]:
-        assert _from in ["uncal", "uncal", "rate", "rateints"], f"To go to '{_to}', _from must be one of 'uncal', 'rate' or 'rateints'. Got {_from}."
+
+    orders = [
+        ["uncal", "grp"],
+        ["uncal", "rate", "cal"],
+        ["uncal", "rateints", "calints"]
+    ]
+
+    assert any(
+        _from in order and _to in order and order.index(_from) <= order.index(_to)
+        for order in orders
+    ), f"Invalid combination of _from and _to. Must be one of: {' | '.join(' --> '.join(order) for order in orders)}."
 
     # ---------------------- #
     # !-- Create Folders --! #
