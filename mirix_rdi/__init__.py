@@ -22,7 +22,7 @@ from .flux_measurement_utils import measure_flux
 from .jwst_fits import JFits
 
 # 6. MAST and pipeliine utils
-from .mast_wrapper import jwst_download
+from .mast_wrapper import jwst_download, get_steps_dict
 
 # 7. PSF utils
 from .psf_utils import get_psf

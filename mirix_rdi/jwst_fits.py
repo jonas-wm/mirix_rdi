@@ -490,7 +490,7 @@ class JFits:
         """
         Returns x, y the coordinates of the center of the image. In pixels.
         """
-        y_center, x_center = (np.array(self.data.shape) - 1) / 2
+        y_center, x_center = (np.array(self.data.shape[-2:]) - 1) / 2
         return np.array((x_center, y_center))
     
     @property

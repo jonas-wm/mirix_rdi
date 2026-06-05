@@ -123,7 +123,7 @@ class RGrid:
         """
         if hasattr(self, '_x'):
             return self._x
-        self._x = (np.arange(self.Nx) - self.Nx / 2) * self.dx
+        self._x = (np.arange(self.Nx) - (self.Nx-1) / 2) * self.dx
         return self.x
 
     @property
@@ -133,7 +133,7 @@ class RGrid:
         """
         if hasattr(self, '_y'):
             return self._y
-        self._y = (np.arange(self.Ny) - self.Ny / 2) * self.dy
+        self._y = (np.arange(self.Ny) - (self.Ny-1) / 2) * self.dy
         return self.y
     
     @property

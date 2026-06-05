@@ -64,7 +64,8 @@ def jwst_download(
     _to: Literal["uncal", "rate", "cal", "rateints", "calints", "grp"] = "cal",
     output_folder: str = None,
     mast_folder: str = None,
-    steps: dict = None
+    steps: dict = None,
+    reprocess: bool = False
 ) -> list[str]:
     """
     Downloads the relevant JWST files from MAST for given proposal ID(s), filter(s) and target(s). 
@@ -91,7 +92,9 @@ def jwst_download(
     steps: dict, optional
         A dictionary specifying which steps to skip or keep, alonside some parameters, for the steps
         of the data reduction pipeline. If None, uses the default steps specified in `get_steps_dict()`. Defaults to None.
-    
+    reprocess: bool, optional
+        Whether to reprocess the data even if the output files already exist.
+        Defaults to False.
     """
 
     # 1. Check inputs
@@ -114,7 +117,7 @@ def jwst_download(
     if _to == "grp":
         assert _from == "uncal", f"To go to 'grp', _from must be 'uncal'. Got {_from}."
     if _to in ["rate", "cal", "rateints", "calints"]:
-        assert _from in ["uncal", "rate", "rateints"], f"To go to '{_to}', _from must be one of 'uncal', 'rate' or 'rateints'. Got {_from}."
+        assert _from in ["uncal", "rate", "rateints", "calints"], f"To go to '{_to}', _from must be one of 'uncal', 'rate', 'rateints' ro 'calints'. Got {_from}."
     if _from in ["rate", "rateints"]:
         assert not _to in ["uncal", "grp"], f"To go from '{_from}', _to cannot be 'uncal' or 'grp'. Got {_to}."
     if _from == "calints":
@@ -122,9 +125,9 @@ def jwst_download(
     if _from == "cal":
         assert _to == "cal", f"To go from 'cal', _to must be 'cal'. Got {_to}."
     if _to in ["rateints", "calints"]:
-        assert _from in ["rateints", "calints"], f"To go to '{_to}', _from must be '{_to}'. Got {_from}."
+        assert _from in ["uncal", "rateints", "calints"], f"To go to '{_to}', _from must be '{_to}'. Got {_from}."
     if _to in ["rate", "cal"]:
-        assert _from in ["uncal", "rate", "rateints"], f"To go to '{_to}', _from must be one of 'uncal', 'rate' or 'rateints'. Got {_from}."
+        assert _from in ["uncal", "uncal", "rate", "rateints"], f"To go to '{_to}', _from must be one of 'uncal', 'rate' or 'rateints'. Got {_from}."
 
     # ---------------------- #
     # !-- Create Folders --! #
@@ -219,7 +222,7 @@ def jwst_download(
             with Task(f"Pipeline {cstr(_from):b} to {cstr(_to):b}..."):
                 for in_filepath, out_filepath in ProgressBar(zip(filepaths, out_filepaths), size=len(filepaths)):
                     # 2. Collapse along integration dimension
-                    if not os.path.isfile(out_filepath):
+                    if not os.path.isfile(out_filepath) or reprocess:
                         jfits = JFits(in_filepath)
                         jfits = jfits.collapsed(dim = 0)
                         jfits.save(out_filepath)
@@ -236,7 +239,7 @@ def jwst_download(
             # 2. Process UNCAL to RATE and RATEINTS
             with Task(f"Pipeline {cstr(_from):b} to {cstr(_to):b}..."):
                 for in_filepath, out_filepath in ProgressBar(zip(filepaths, out_filepaths), size=len(filepaths)):
-                    if not os.path.isfile(out_filepath):
+                    if not os.path.isfile(out_filepath) or reprocess:
                         from jwst.pipeline import Detector1Pipeline
                         Detector1Pipeline.call(
                             in_filepath,
@@ -263,7 +266,7 @@ def jwst_download(
         ]
         with Task(f"Pipeline {cstr(_from):b} to {cstr(_to):b}..."):
             for in_filepath, out_filepath in ProgressBar(zip(filepaths, out_filepaths), size=len(filepaths)):
-                if not os.path.isfile(out_filepath):
+                if not os.path.isfile(out_filepath) or reprocess:
                     from jwst.pipeline import Image2Pipeline
                     Image2Pipeline.call(
                         in_filepath,
