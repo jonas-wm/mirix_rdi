@@ -85,7 +85,7 @@ def jwst_download(
         The level of reduction to which to further reduce the data after downloading. Must be one of "uncal", "rate", "cal", "rateints", "calints" or "grp". Defaults to "cal".
         "grp" isn't a real level of reduction, but it corresponds to the UNCAL files collapsed along the integration axis.
     output_folder : str, optional
-        The folder in which to save the observation files. Defaults to `os.environ["MIRIX_RDI_DATA"]`.
+        The folder in which to save the observation files. Defaults to `os.environ["MIRIX_RDI"]`.
     mast_folder : str, optional
         The folder in which to save the MAST query results. Defaults to `os.environ["MIRIX_MAST"]`.
     steps: dict, optional

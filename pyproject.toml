@@ -1,13 +1,19 @@
 [build-system]
-requires = ["setuptools>=45", "wheel"]
+requires = ["setuptools>=61", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "mirix_rdi"
 version = "0.1.0"
-description = "XRDI Toolkit - Tools for direct imaging data analysis"
-readme = "README.md"
+description = "MIRIX_RDI - Tools for direct imaging data analysis"
+readme = { file = "README.md", content-type = "text/markdown" }
 requires-python = ">=3.10"
+
+authors = [
+    { name = "Jonas Wehrung-Montpezat", email = "jonas.wehrungmontpezat@gmail.com" }
+]
+license = { text = "MIT" }
+keywords = ["jwst", "miri", "reference differential imaging", "high contrast", "direct imaginig", "exoplanet"]
 
 dependencies = [
     # General Libraries
@@ -30,3 +36,6 @@ full = [
     "astroquery",
     "kneed"
 ]
+
+[project.urls]
+Homepage = "https://github.com/ProfesseurShadoko/mirix"
