@@ -123,6 +123,75 @@ def remove_detector_artifacts(residuals:np.ndarray) -> np.ndarray:
     return residuals - residuals
 
 
+def apply_parity_flat(image2d:np.ndarray) -> np.ndarray:
+    """
+    Applies a flat correction by measuring the gain of 4 groups of pixels:
+    - Even rows, even columns
+    - Even rows, odd columns
+    - Odd rows, even columns
+    - Odd rows, odd columns
+    
+    Parameters
+    ----------
+    image2d : np.ndarray
+        2D array representing the image to correct. Mustn't be bakcground subtracted! Must
+        contain only positive values.
+
+    Returns
+    -------
+    np.ndarray
+        Flat-corrected image.
+    """
+    assert image2d.ndim == 2, "Input image must be a 2D array."
+    assert np.sum(image2d < 0) == 0, "Input image must contain only non-negative values."
+
+    # 1. Get row and column indices
+    rgrid = RGrid.from_image(image2d)
+    row_indices = np.round(rgrid.to_pixel().yy + (rgrid.Ny - 1)/2).astype(int)
+    column_indices = np.round(rgrid.to_pixel().xx + (rgrid.Nx - 1)/2).astype(int)
+
+    mask00 = (column_indices % 2 == 0) & (row_indices % 2 == 0)
+    mask01 = (column_indices % 2 == 0) & (row_indices % 2 == 1)
+    mask10 = (column_indices % 2 == 1) & (row_indices % 2 == 0)
+    mask11 = (column_indices % 2 == 1) & (row_indices % 2 == 1)
+    
+    # 2. Create shifted versions of the image
+    shifts = [(i, j) for i in range(-1, 2) for j in range(-1, 2) if (i,j) != (0,0)]
+    shifted_images = [
+        np.roll(image2d, shift=(i,j), axis=(-2, -1))
+        for i,j in shifts
+    ]
+    
+    # 3. Measure gain to neighbours
+    neighbor_means = np.nanmean(np.array(shifted_images), axis=0)
+    gain_to_neighbor_map = image2d / neighbor_means
+    gtn00 = np.nanmedian(gain_to_neighbor_map[mask00])
+    gtn01 = np.nanmedian(gain_to_neighbor_map[mask01])
+    gtn10 = np.nanmedian(gain_to_neighbor_map[mask10])
+    gtn11 = np.nanmedian(gain_to_neighbor_map[mask11])
+    
+    # 4. Deduce flat correction factors
+    M = np.array([
+        [- 4 / np.nanmedian(gtn00), 1, 1, 2],
+        [1, - 4 / np.nanmedian(gtn01), 2, 1],
+        [1, 2, - 4 / np.nanmedian(gtn10), 1],
+        [2, 1, 1, - 4 / np.nanmedian(gtn11)]
+    ])
+    u, s, vh = np.linalg.svd(M)
+    v = vh[-1]
+    v = 4 * v / np.sum(v)
+    
+    # 5. Apply flat correction
+    flat_corrected_image = np.zeros_like(image2d)
+    flat_corrected_image[mask00] = image2d[mask00] / v[0]
+    flat_corrected_image[mask01] = image2d[mask01] / v[1]
+    flat_corrected_image[mask10] = image2d[mask10] / v[2]
+    flat_corrected_image[mask11] = image2d[mask11] / v[3]
+    
+    return flat_corrected_image
+    
+
+
 # ------------------------ #
 # !-- JWST backgrounds --! #
 # ------------------------ #

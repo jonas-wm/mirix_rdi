@@ -4,6 +4,7 @@ __version__ = "0.1.0"
 from .bkgobj_utils import extend_mask, find_sources, fill_areas_with_rotations, get_perimeter
 from .bkgsub_utils import remove_background, remove_background_poly, remove_background_2dquantiles
 from .bkgsub_utils import get_jwst_background, get_photon_noise
+from .bkgsub_utils import apply_parity_flat
 
 # 2. Conversion utils
 from .conversion_utils import arcsec2rad, rad2arcsec, convert_wm2m_to_jy, convert_jy_to_wm2m, convert_Mjysr_to_jypxl

@@ -663,6 +663,48 @@ class JFits:
             on_extensions=['SCI']
         )
     
+    def remove_background_poly(self, degree:int = 1):
+        """
+        Remove the background from the data by fitting a 2d polynomial to the pixels.
+        
+        Parameters
+        ----------
+        degree: int
+            The degree of the polynomial to fit. 1 for a plane, 2 for a paraboloid, etc.
+        """
+        from .bkgsub_utils import remove_background_poly
+        self.apply(
+            lambda data: remove_background_poly(data, degree=degree),
+            on_extensions=['SCI']
+        )
+        
+    def remove_medians(self, quantile:float = 0.5):
+        """
+        Row-wise and column-wise removes the median (or any quantile) of the pixels in the data.
+        """
+        from .bkgsub_utils import remove_background_2dquantiles
+        self.apply(
+            lambda data: remove_background_2dquantiles(data, quantile=quantile),
+            on_extensions=['SCI']
+        )
+    
+    def apply_parity_flat(self):
+        """
+        Estimates the gains of different groups of pixels:
+        - even row, even column
+        - even row, odd column
+        - odd row, even column
+        - odd row, odd column
+
+        The gain correction is applied as a flat field correction.
+        The correction is very close to 1 (like 1e-3 level).
+        """
+        from .bkgsub_utils import apply_parity_flat
+        self.apply(
+            apply_parity_flat,
+            on_extensions=['SCI']
+        )
+    
     def remove_bad_pixels(self, threshold:float = 4.0, window_size:int = 5):
         """
         Locate bad pixels in the data. Sets to NaN across all data
