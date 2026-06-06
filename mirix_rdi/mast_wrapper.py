@@ -110,6 +110,9 @@ def jwst_download(
     rate2cal_steps = {key: value for key, value in steps.items() if key in ["bkg_subtract", "flat_field", "photom", "resample"]}
 
     # 2. Check that the combination of _from and _to is valid
+    assert _from in ["uncal", "rate", "cal", "rateints", "calints"], "_from must be one of 'uncal', 'rate', 'cal', 'rateints' or 'calints'."
+    assert _to in ["uncal", "rate", "cal", "rateints", "calints", "grp"], "_to must be one of 'uncal', 'rate', 'cal', 'rateints', 'calints' or 'grp'."
+    
     _from = _from.lower()
     _to = _to.lower()
 

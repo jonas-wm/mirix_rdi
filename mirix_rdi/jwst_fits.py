@@ -1506,12 +1506,14 @@ class JFits:
             folder = os.environ["MIRIX_RDI"]
 
         assert os.path.isdir(folder), f"Folder {folder} does not exist."
-        # 1. List all files in the folder
-        all_files = os.listdir(folder)
+        # 1. List all files in the folder and subfolders
+        from pathlib import Path
+        all_files = [str(f) for f in Path(folder).rglob("*.fits")]
         # 2. Filter files that match the criteria
         shallow_matching_files = []
         # first we simply check "in" for some of the parameters
-        for filename in all_files:
+        for filepath in all_files:
+            filename = os.path.basename(filepath)
             if pid is not None and f"pid-{pid}" not in filename:
                 continue
             if filter_name is not None and f"filter-{filter_name.lower()}" not in filename:
@@ -1522,15 +1524,15 @@ class JFits:
                 continue
             if date is not None and f"date-{date}" not in filename:
                 continue
-            if not filename.startswith("jwst-"):
+            if not os.path.basename(filename).startswith("jw"):
                 continue
             if type is not None and not filename.endswith(f"{type.lower()}.fits"):
                 continue
-            shallow_matching_files.append(filename)
-
+            shallow_matching_files.append(filepath)
         # 3. Do a second, more precise filtering
         matching_files = []
-        for filename in shallow_matching_files:
+        for filepath in shallow_matching_files:
+            filename = os.path.basename(filepath)
             if not filename.endswith(".fits"):
                 continue
             try:
@@ -1549,9 +1551,12 @@ class JFits:
                     continue
                 if type is not None and info["type"] != type:
                     continue
-                matching_files.append(os.path.join(folder, filename))
+                matching_files.append(filepath)
             except Exception as e:
-                continue # skip files that do not match the nice filename format
+                if all(param is None for param in [target_name, filter_name, pid, observation_number, subarray, date]):
+                    matching_files.append(filepath)
+                else:
+                    continue # skip files that do not match the nice filename format
         return matching_files
     
 
