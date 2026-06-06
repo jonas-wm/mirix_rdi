@@ -19,7 +19,7 @@ def remove_background(image_array2d:np.ndarray, radial_percentile = 0.9) -> np.n
     Parameters
     ----------
     image_array2d : np.ndarray
-        2D array representing the image.
+        2D array representing the image. Can be applied to a batch of images.
     radial_percentile : float, optional
         Percentile of the image size to define the corner size, by default 0.9.
 
@@ -54,13 +54,41 @@ def remove_background_2dquantiles(image_array2d:np.ndarray, quantile:float = 0.5
     bkgsub_image = image_array2d - bkg2[:, np.newaxis]
     return bkgsub_image
 
+def remove_background_poly(image_array2d:np.ndarray, degree:int = 3) -> np.ndarray:
+    """
+    Subtracts a 2D polynomial fit to the image to remove background.
+    """
+    assert degree >= 0, "Degree must be a non-negative integer."
+    assert image_array2d.ndim == 2, "Input image must be a 2D array."
+    
+    # 1. Discard NaN values for the fit
+    mask = ~np.isnan(image_array2d)
+    Z = image_array2d[mask] # shape (N,) with N = sum(mask)
+    
+    # 2. Build coordinate grid
+    rgrid = RGrid.from_image(image_array2d)
+    X_full, Y_full = rgrid.xx/np.max(rgrid.xx), rgrid.yy/np.max(rgrid.yy) # normalize coordinates to [-1, 1]
+    X, Y = X_full[mask], Y_full[mask] # shape (N,)
+    
+    # 3. Build the design matrix for the polynomial fit
+    powers = [(i, j) for i in range(degree+1) for j in range(degree+1) if i + j <= degree]
+    A = np.vstack([X**i * Y**j for i, j in powers]).T # shape (N, M) with M = number of polynomial terms
+    coeffs, _, _, _ = np.linalg.lstsq(A, Z, rcond=None) # shape (M,)
+    
+    # 4. Evaluate the polynomial model on the original grid
+    X, Y = rgrid.xx, rgrid.yy # shape (H, W)
+    poly_model = np.sum([coeffs[k] * X_full**i * Y_full**j for k, (i, j) in enumerate(powers)], axis=0) # shape (H, W)
+    return image_array2d - poly_model
+    
+    
+
 
 # -------------------- #
 # !-- Median Stuff --! #
 # -------------------- #
      
 
-def remove_detector_artifacts(reference_image2d:np.ndarray, science_image2d:np.ndarray = None) -> np.ndarray:
+def remove_detector_artifacts(residuals:np.ndarray) -> np.ndarray:
     """
     Estimates background related to detector artifacts by looking at RDI residuals.
     
@@ -68,8 +96,7 @@ def remove_detector_artifacts(reference_image2d:np.ndarray, science_image2d:np.n
     ----------
     reference_image2d : np.ndarray
         2D array representing the reference image, for which we want to remove detector artifacts.
-    science_image2d : np.ndarray
-        2D array representing the science image.
+
     
     Returns
     -------
@@ -84,34 +111,16 @@ def remove_detector_artifacts(reference_image2d:np.ndarray, science_image2d:np.n
     """    
     
     # 1. Subtract background from both images
-    ref_bkgsub = remove_background(reference_image2d)
-    if science_image2d is not None:
-        sci_bkgsub = remove_background(science_image2d)
+    residuals = remove_background(residuals)
     
-        # 2. Align science to reference
-        science_aligned = align_image(sci_bkgsub, ref_bkgsub)
-        
-        # 3. Apply RDI of reference by science
-        residuals = apply_rdi(ref_bkgsub, science_aligned)
-    else:
-        residuals = ref_bkgsub
+    # 2. Subtract linear fit to remove large-scale gradients
+    residuals = remove_background_poly(residuals, degree=1)
     
-    # 4. Fit linear model to residuals
-    rgrid = RGrid.from_image(reference_image2d)
-    X, Y = rgrid.xx, rgrid.yy
-    A = np.vstack([X.flatten(), Y.flatten(), np.ones_like(X.flatten())]).T # ax + by + c
-    b = residuals.flatten()
-    coeffs, _, _, _ = np.linalg.lstsq(A, b, rcond=None)
-    linear_model = (coeffs[0] * X + coeffs[1] * Y + coeffs[2]).reshape(residuals.shape)
-    residuals_linearfit = residuals - linear_model
+    # 2. Fit row+column medians to residuals
+    residuals = remove_background_2dquantiles(residuals, quantile=0.5)
+    residuals = remove_background(residuals) #probably not necessary
     
-    # 5. Fit column+row median to residuals
-    residuals_quantilesub = remove_background_2dquantiles(residuals_linearfit, quantile=0.5)
-    residuals_quantilesub = remove_background(residuals_quantilesub) # avoid offset due to star contribution
-    
-    # 6. Get background back
-    bkg = residuals - residuals_quantilesub
-    return reference_image2d - bkg
+    return residuals - residuals
 
 
 # ------------------------ #

@@ -1292,6 +1292,71 @@ class JFits:
     # !-- Simulation --! #
     # ------------------ #
     
+    def sim(self) -> "JFits":
+        """
+        Returns a simulated version of the `JFits` object, by replacing the data with a synthetic PSF
+        with flux correponding to the remeasured flux in the image, background level corresponding
+        to the measured background level in the image, and adding gaussian noise corresponding to 
+        the noise level present in the `ERR` extension of the `JFits` object.
+        """
+        # 1. Estimate the background level
+        from .bkgsub_utils import remove_background
+        background_level = self.data - remove_background(self.data)
+        
+        # 2. Measure the flux of the star
+        flux = self.measure_flux()
+        
+        # 3. Get the synthetic PSF
+        psf = self.stpsf()
+        
+        # 4. Get the photon noise
+        noisy_data = np.random.normal(loc=0, scale=self.error)
+        
+        # 5. Create the simulated data
+        simulated_data = flux * psf + background_level + noisy_data
+        
+        # 6. Return the JFits object
+        jf = self.copy()
+        jf.data = simulated_data
+        return jf
+    
+    @staticmethod
+    def etc(
+        star_name:str,
+        date:str|int,
+        filter:str,
+        exposure_time:float
+    ) -> np.ndarray:
+        """
+        Returns a simulated JWST observation with scaled PSF and background level.
+        Counts the expected number of photons corresponding to this flux and this
+        exposure time. Deduce the random noise to apply to the image.
+        """
+        # 1. Get the synthetic PSF
+        from .psf_utils import get_psf
+        psf = get_psf(filter)
+        
+        # 2. Get the flux of the star
+        from oplanet import get_photometry_jy
+        flux_jy = get_photometry_jy(star_name, filter)
+        
+        # 3. Get background level
+        from .bkgsub_utils import get_jwst_background, get_photon_noise
+        background_level = get_jwst_background(star_name, date, filter)
+        
+        # 4. Simulate the full, noiseless image
+        image = flux_jy * psf + background_level
+        
+        # 5. Get the photon noise
+        noise = get_photon_noise(image, filter, exposure_time)
+        
+        # 6. Add noise to the image
+        noisy_image = image + np.random.poisson(noise)
+        
+        return noisy_image
+        
+        
+    
 
     # ---------- #
     # !-- IO --! #
@@ -1332,6 +1397,15 @@ class JFits:
         Saves the fits file to the given filepath.
         """
         self.hdul.writeto(filepath, overwrite=True)
+        
+    def reset(self):
+        """
+        Reset the data to the original data, before any modification.
+        This basically reloeds the file.
+        """
+        self.hdul.close()
+        self.__init__(self._filepath)
+        
     
     @staticmethod
     def get_info_from_filename(nice_filename:str) -> dict:
