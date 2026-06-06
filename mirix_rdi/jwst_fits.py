@@ -1477,7 +1477,7 @@ class JFits:
         observation_number:int | None = None,
         subarray:str | None = None,
         date:str | None = None,
-        type:Literal["uncal", "rate", "cal", "rateints", "calints", "group"] | None = None
+        type:Literal["uncal", "rate", "cal", "rateints", "calints", "grp", "ramp"] | None = None
     ) -> list[str]:
         """
         In a given folder, find all the JWST fits files that match the given criteria,
@@ -1499,7 +1499,7 @@ class JFits:
             The subarray to match. If None, matches all subarrays.
         date: str | None
             The date to match. If None, matches all dates.
-        type: Literal["uncal", "rate", "cal", "rateints", "calints", "group"] | None
+        type: Literal["uncal", "rate", "cal", "rateints", "calints", "grp", "ramp"] | None
             The type of the file to match. If None, matches all types.
         """
         if folder is None:

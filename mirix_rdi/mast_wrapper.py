@@ -111,13 +111,14 @@ def jwst_download(
 
     # 2. Check that the combination of _from and _to is valid
     assert _from in ["uncal", "rate", "cal", "rateints", "calints"], "_from must be one of 'uncal', 'rate', 'cal', 'rateints' or 'calints'."
-    assert _to in ["uncal", "rate", "cal", "rateints", "calints", "grp"], "_to must be one of 'uncal', 'rate', 'cal', 'rateints', 'calints' or 'grp'."
+    assert _to in ["uncal", "rate", "cal", "rateints", "calints", "grp", "ramp"], "_to must be one of 'uncal', 'rate', 'cal', 'rateints', 'calints', 'ramp' or 'grp'."
     
     _from = _from.lower()
     _to = _to.lower()
 
     orders = [
         ["uncal", "grp"],
+        ["uncal", "ramp"],
         ["uncal", "rate", "cal"],
         ["uncal", "rateints", "calints"]
     ]
@@ -227,10 +228,13 @@ def jwst_download(
                 filepaths = out_filepaths
             _from = "grp"
 
-        elif _to in ["rate", "cal", "rateints", "calints"]:
+        elif _to in ["rate", "cal", "rateints", "calints", "ramp"]:
             # 1. Guess the output file names
             out_filepaths = [
-                filepath.replace("uncal.fits", "rateints.fits") if "ints" in _to else filepath.replace("uncal.fits", "rate.fits") 
+                filepath.replace("uncal.fits", "rateints.fits") if "ints" in _to else (
+                    filepath.replace("uncal.fits", "rate.fits") if _to != "ramp" else (
+                    filepath.replace("uncal.fits", "ramp.fits") 
+                ))
                 for filepath in filepaths
             ]
         
@@ -250,7 +254,10 @@ def jwst_download(
             if "ints" in _to:
                 _from = "rateints"
             else:
-                _from = "rate"
+                if _to == "ramp":
+                    _from = "ramp"
+                else:
+                    _from = "rate"
     
 
     # ------------------------ #

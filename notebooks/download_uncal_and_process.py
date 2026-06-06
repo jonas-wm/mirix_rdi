@@ -17,12 +17,12 @@ from mirix_rdi import *
 # ---------------- #
 
 N_FIRST_SKIP = 6
-N_LAST_SKIP = 0 # LHS and TOI have 36 and 31 respectively
+N_LAST_SKIP = 16 # LHS and TOI have 36 and 31 respectively # 16 is more or less were BFE starts => we have cut the exposure time in 3
 
 steps = get_steps_dict(filters="F1500W")
 
 steps["ramp_fit"]["firstgroup"] = N_FIRST_SKIP
-# steps["rampfit"]["lastgroup"] = 
+steps["ramp_fit"]["lastgroup"] = N_LAST_SKIP
 
 
 jwst_download(
