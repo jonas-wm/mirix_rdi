@@ -1,0 +1,1789 @@
+
+
+import os
+from oakley import *
+from astropy.io import fits
+from astropy import units as u
+from astropy.coordinates import SkyCoord
+import copy
+import numpy as np
+import datetime
+from .decorators import check_imports, check_paths
+from typing import Literal
+from .rgrid import RGrid
+
+from astropy.wcs import FITSFixedWarning
+import warnings
+
+warnings.simplefilter("ignore", FITSFixedWarning)
+
+import oplanet
+
+
+class JFits:
+    """
+    A class to open JWST fits files, load and save file, and extract data easily and propagate uncertainties
+    efficiently.
+
+    Can handle UNCAL, RATE, RATEINT, CAL and CALINTS files.
+
+    Intended to be used with MIRI, if used with other innstruments, some methods and properties
+    might not work.
+    """
+    
+
+    def __init__(self, filepath:str):
+        """
+        Loads a JWST fits file and initializes the JFits object.
+
+        Parameters
+        ----------
+        filepath: str
+            The path to the fits file. Must end with `_uncal.fits`, `_rate.fits`, `_rateints.fits`, `_cal.fits` or `_calints.fits`.
+            Expected to be outputs of the JWST pipeline.
+        """
+        assert os.path.isfile(filepath), f"File {filepath} does not exist."
+        self._filepath = filepath
+        self.hdul = fits.open(filepath, memmap=False)
+        if "REFOUT" in self.hdul:
+            del self.hdul["REFOUT"] # let's not use this for now
+        if "GROUP" in self.hdul:
+            del self.hdul["GROUP"] # let's not use this for now
+        
+        self.miri_coronagraph_centers = {
+            "F1065C": [ 120.25, 112.03], # x, y relative to bottom left
+            "F1140C": [119.77, 112.16], # x, y relative to bottom left
+            "F1550C": [119.71, 113.28], # x, y relative to bottom left
+        }
+        # make them relative to image center
+        for key in self.miri_coronagraph_centers.keys():
+            self.miri_coronagraph_centers[key] = np.array(self.miri_coronagraph_centers[key]) - self.image_center
+
+
+    def copy(self) -> 'JFits':
+        """
+        Creates a shallow copy of the JFits object, with a deepcopy
+        of the HDUList.
+        """
+        new_obj = copy.copy(self) # shallow copy
+        new_obj.hdul = copy.deepcopy(self.hdul) # deep copy of the hdul
+        new_obj.miri_coronagraph_centers = copy.deepcopy(self.miri_coronagraph_centers)
+        return new_obj
+    
+    def _get_data(self, ext:str) -> np.ndarray:
+        """
+        Loads the data from the specified extension. If the extension is not present, returns an array of NaNs
+        with the same shape as the data in the primary extension.
+        However, if the extension is DQ and is not present, an array of zeros is
+        returned instead (meaning not flagged).
+        """
+        assert isinstance(ext, str), f"Extension name must be a string, got {type(ext)}"
+        if ext=="DQ":
+            if not ext in self.hdul:
+                return np.zeros_like(self.data, dtype=np.uint32)
+            else:
+                # fill nans with zeros
+                # might be dangerous, idk, let's do it this way for now
+                return np.where(np.isnan(self.hdul[ext].data), 0, self.hdul[ext].data).astype(np.uint32)
+
+        if not ext in self.hdul:
+            return np.full_like(self.data, np.nan)
+        return self.hdul[ext].data
+    
+    def _set_data(self, ext:str, new_data:np.ndarray, _ignore_shape:bool=False) -> None:
+        """
+        Sets the data of the specified extension to the new data. If the extension
+        is not present, does nothing.
+        """
+        assert isinstance(ext, str), f"Extension name must be a string, got {type(ext)}"
+        assert isinstance(new_data, np.ndarray), f"New data must be a numpy array, got {type(new_data)}"
+        if not ext in self.hdul:
+            return # extension not present, do nothing
+        if not _ignore_shape:
+            assert new_data.shape == self.data.shape, f"New data shape {new_data.shape} does not match original data shape {self.data.shape}."
+        
+        self.hdul[ext].data = new_data
+
+
+    def apply(
+        self,
+        func,
+        on_extensions:list[str]=None,
+        skip_extensions:list[str]=['PRIMARY', 'ASDF', 'AREA', 'INT_TIMES'],
+        ignore_shape:bool=False
+    ) -> None:
+        """
+        In place modification of the data present in the specified extensions, by applying
+        a given function to them.
+
+        Parameters
+        ----------
+        func: function
+            The function to apply to the data. Must take a numpy array as input and return a
+            numpy array of the same shape. 
+        on_extensions: list[str]
+            The extensions on which to apply the function. If None, applies to all data
+            extensions.
+        skip_extensions: list[str]
+            The extensions to skip when applying the function. If None, applies to all
+            data extensions.
+        ignore_shape: bool
+            This is a safeguard to prevent accidentally changing the shape of the data.
+            Deactivate if you wish to apply a function that changes the shape of the data
+            (set to True).
+    
+        Notes
+        -----
+        If a non-existing extension is specified, it is skipped by the `apply` method.
+
+        `on_extensions` and `skip_extensions` are applied in order: if an extension is
+        present in both lists, it is first selected by `on_extensions`, then skipped
+        by `skip_extensions`, so the function is not applied to it.
+        
+        """
+        for ext in list(self.hdul):
+            if on_extensions is not None and ext.name not in on_extensions:
+                continue
+            if skip_extensions is not None and ext.name in skip_extensions:
+                continue
+
+            new_data = func(self._get_data(ext.name))
+            self._set_data(ext.name, new_data, _ignore_shape=ignore_shape)
+
+
+    # --------------- #
+    # !-- Display --! #
+    # --------------- #
+
+    def display_header(self) -> None:
+        """
+        Nicely displays all the headers of the different extensions of the fits file.
+        """
+        # 0. Initialize container
+        headers = {} # ext_name: {header_key: header_string}
+        # 1. Iterate over all extensions, and print the header of each extension
+        for ext in list(self.hdul):
+            _header = ext.header
+            _header_dict = {}
+            # 2. Add each card to the header dict
+            for card in _header.cards:
+                key, value, comment = card
+                if key.strip() == "":
+                    continue # skip empty keys (like the END card)
+                # 3. Format header + comment into a string
+                if comment:
+                    comment = cstr(f" # {comment}").green()
+                else:
+                    comment = ""
+                header_string = f"{value}{comment}"
+                _header_dict[key] = header_string
+            headers[ext.name] = _header_dict
+
+        # 4. Display the headers
+        with Message(f"Header[{cstr(self.target):r}|{self.observation_number}|{self.observation_date}]", "!"):
+            for ext_name, header_dict in headers.items():
+                data = self.hdul[ext_name].data
+                if data is not None:
+                    shape_str = str(data.shape)
+                else:
+                    shape_str = "(/)"
+                Message(f"Extension: {cstr(ext_name).red().bold()} {shape_str}", "?").list(header_dict)
+
+    def display_steps(self) -> None:
+        """
+        Displays the steps applied to the data by the JWST pipeline, in green for
+        steps that were applied, in red for steps that were skipped.
+
+        See method `steps()` to get a dictionnary with steps and a boolean indicating if they were applied or not.
+        """
+        Message(f"Pipeline[{cstr(self.target):g}|{self.observation_number}|{self.observation_date}]", "#").todo(self.steps())
+
+    def display(self) -> None:
+        """
+        Display the essential information about the fits file. For more details,
+        see `display_header()` and `display_steps()`.
+        """
+        Message(f"JFits[{cstr(self.target):c}|{self.observation_number}|{self.observation_date}]", "i").list({
+            # 1. Main info
+            "Target": f"{self.target} ({self._target})",
+            "Filter": self.filter,
+            "Exposure Time (s)": self.exposure_time_s,
+            "Proposal ID": self.pid,
+            # 2. Info about the obs
+            "Observation Number": self.observation_number,
+            "Observation Date": self.observation_date,
+            # 3. Info about the settings
+            "Subarray": self.subarray,
+            "Readout Pattern": self.readout_pattern,
+            "Number of Integrations": self.nints,
+            "Number of Groups": self.ngroups,
+            # 4. Segment stuff
+            "Segment Count": self.n_segments,
+            "Segment Int. Range": self.integration_range,
+            "Segment Int. Count": self.integration_count,
+            "Segment Index": self.segment_index,
+            # 5. Dither info
+            "Dither Pattern": self.dither_pattern,
+            "Dither Index": self.dither_i,
+            "Dither Count": self.dither_n,
+            # 6. Unit
+            "Unit": self.unit,
+            # 7. IO
+            "Unique ID": self.unique_observation_id.rsplit("d", 1)[0],
+            "Filename": os.path.basename(self._filepath),
+            "Nice Filename": self.nice_filename()
+        })
+
+    def info(self) -> None:
+        """
+        Displays the HDU list of the fits file.
+        """
+        info_dict = {}
+        for ext in list(self.hdul):
+            info_string = f"{cstr(type(self.hdul[ext]).__name__):g} --> "
+            data = self.hdul[ext].data
+            if data is None:
+                info_string += "(/)"
+            else:
+                # count how many nans
+                try:
+                    n_nans = np.isnan(data).sum()
+                    n_tot = data.size
+                    n_nans_string = f"<{n_nans}/{n_tot} NaNs>"
+                except TypeError:
+                    n_nans_string = ""
+
+                info_string += f"{data.shape} [{data.dtype}] {n_nans_string}"
+            info_dict[ext.name] = info_string
+
+
+        Message(f"JFits[{cstr(self.target):c}|{self.observation_number}|{self.observation_date}]", "?").list(info_dict)
+        
+
+    # ------------ #
+    # !-- Data --! #
+    # ------------ #
+    
+    @property
+    def data(self) -> np.ndarray: return self._get_data('SCI')
+    
+    @data.setter
+    def data(self, new_data:np.ndarray) -> None: return self._set_data('SCI', new_data)
+    
+    @property
+    def shape(self) -> tuple[int]: return self.data.shape
+
+    @property 
+    def ndim(self) -> int: return self.data.ndim
+    
+    @property
+    def error(self) -> np.ndarray: return self._get_data('ERR')
+    
+
+    # -------------- #
+    # !-- Errors --! #
+    # -------------- #
+
+    @property
+    def var_read(self) -> np.ndarray: return self._get_data('VAR_RNOISE')
+    
+    @property
+    def var_poisson(self) -> np.ndarray: return self._get_data('VAR_POISSON')
+    
+    @property
+    def var_flat(self) -> np.ndarray: return self._get_data('VAR_FLAT')
+
+    @property
+    def noise(self) -> np.ndarray: return self.error
+    
+    @property
+    def photon_noise(self) -> np.ndarray: return self.var_poisson
+
+    @property
+    def read_noise(self) -> np.ndarray: return self.var_read
+
+    @property
+    def flat_noise(self) -> np.ndarray: return self.var_flat
+
+    @property
+    def dq(self) -> np.ndarray: return self._get_data('DQ')
+
+    # -------------- #
+    # !-- Header --! #
+    # -------------- #
+
+    @property
+    def header(self) -> str: return self.hdul[0].header
+    
+    @property
+    def type(self) -> str:
+        """
+        Returns the type of the fits file (uncal, rate, rateints, cal or calints), based on the filename.
+        """
+        return self._filepath.split("_")[-1].split(".")[0].lower()
+    
+    @property
+    def detector(self) -> str:
+        """
+        Returns the name of the detector used for the observation.
+        """
+        return self.hdul[0].header['DETECTOR'].strip()
+    
+    @property
+    def observation_number(self) -> int:
+        """
+        Return the observation number from the FITS header.
+        """
+        return int(self.hdul[0].header['OBSERVTN'])
+    
+    @property
+    def target(self) -> str:
+        """
+        Return the target name from the FITS header. This is the name in the proposal.
+        This might not be compatible with the name of the target in the SIMBAD database. If
+        you need one, use the `_target` property.
+        """
+        return self.hdul[0].header['TARGPROP']
+    
+    @property
+    def _target(self) -> str:
+        """
+        Return a catalog comaptible name for the target. Using the `target` attribute returns how the porposer names the star.
+        """
+        return self.hdul[0].header['TARGNAME']
+
+    @property
+    def wcs(self):
+        """Return the WCS object from the first extension."""
+        from astropy.wcs import WCS
+        return WCS(self.hdul[1].header)
+    
+    @property
+    def observation_date(self) -> str:
+        """
+        Returns the observation date in 'YYYY-MM-DD' format.
+        """
+        return self.hdul[0].header['DATE-OBS']
+    
+    @property
+    def day_of_year(self) -> int:
+        """
+        Returns the day of the year for the observation date.
+        """
+        date_obj = datetime.datetime.strptime(self.observation_date, "%Y-%m-%d")
+        return date_obj.timetuple().tm_yday
+    
+    @property
+    def ngroups(self) -> int:
+        """
+        Returns the number of groups per integration.
+        """
+        return int(self.hdul[0].header['NGROUPS'])
+    
+    @property
+    def nints(self) -> int:
+        """
+        Returns the number of integrations in the observation (or maybe a single exposure?)
+        """
+        return int(self.hdul[0].header['NINTS'])
+    
+    @property
+    def subarray(self) -> str:
+        """
+        Returns the subarray name in lowercase (match `pandeia` convention).
+        """
+        return self.hdul[0].header['SUBARRAY'].lower().strip()
+    
+    @property
+    def exposure_time_s(self) -> int:
+        """
+        Returns the effective exposure time in seconds, rounded to the nearest integer.
+        This is the total exposure time of the whole observation. However, a single JWST
+        data file may only contain a small portion (aka segment) of the whole observation.
+        For the exposure time of the current segment only, use the `segment_exposure_time_s` property.
+        """
+        return int(round(float(self.hdul[0].header['EFFEXPTM'])))
+    
+    @property
+    def integration_time_s(self) -> float:
+        """
+        Returns the duration of 1 integration in seconds, rounded to the 2nd decimal.
+        """
+        return round(float(self.hdul[0].header['EFFINTTM']), 2)
+    
+    @property
+    def segment_exposure_time_s(self) -> int:
+        """
+        Returns the exposure time for the current segment in seconds, rounded to the nearest integer.
+        """
+        return int(round(self.exposure_time_s * self.integration_count / self.nints))
+    
+    @property
+    def pid(self) -> int:
+        """
+        Returns the proposal ID.
+        """
+        return int(self.hdul[0].header['PROGRAM'].strip())
+    
+    @property
+    def filter(self) -> str:
+        """
+        Returns the filter name used in the observation.
+        """
+        return self.hdul[0].header['FILTER'].strip()
+    
+    @property
+    def readout_pattern(self) -> str:
+        """
+        Returns the readout pattern used in the observation.
+        """
+        return self.hdul[0].header['READPATT'].strip()
+    
+    @property
+    def dither_pattern(self) -> str:
+        return self.hdul[0].header.get('PATTTYPE', 'NONE').strip()
+    
+    @property
+    def dither(self) -> bool:
+        return self.dither_pattern != 'NONE'
+    
+    @property
+    def dither_i(self) -> int:
+        """
+        Returns the dither position index (0-based). This returns 0 if no dithering.
+        """
+        return self.hdul[0].header.get('PATT_NUM', 1) - 1
+    
+    @property
+    def dither_n(self) -> int:
+        """
+        Returns the total number of dither positions. This returns 1 if no dithering.
+        """
+        return self.hdul[0].header.get('NUMDTHPT', 1)
+    
+    @property
+    def dither_arcsec(self) -> np.ndarray:
+        """
+        Returns the dither position offsets in arcseconds (X, Y). Returns 0,0 if no dithering.
+        Returns the position in arcsec, relative to the center of the image.
+        """
+        if not self.dither:
+            return np.array((0.0, 0.0))
+        return np.array((self.header["XOFFSET"], self.header["YOFFSET"]))
+    
+    @property
+    def target_position(self) -> np.ndarray:
+        """
+        Expected coordinates of the target in pixels (X, Y) in the image (so relative to
+        bottom left corner). In pixels.
+        """
+        ra = self.header["TARG_RA"]
+        dec = self.header["TARG_DEC"]
+
+        coord = SkyCoord(ra=ra*u.deg, dec=dec*u.deg, frame="icrs")
+        wcs = self.wcs
+        x, y = wcs.world_to_pixel(coord)
+        return np.array((x, y))
+    
+    @property
+    def image_center(self) -> np.ndarray:
+        """
+        Returns x, y the coordinates of the center of the image. In pixels.
+        """
+        y_center, x_center = (np.array(self.data.shape[-2:]) - 1) / 2
+        return np.array((x_center, y_center))
+    
+    @property
+    def target_offset(self) -> np.ndarray:
+        """
+        Returns the offset of the target from the center of the image. In arcseconds.
+        To match the convention of the dither offsets.
+        """
+        # 1. Get the target position in pixels
+        target_pos = self.target_position
+        # 2. Get the center of the image in pixels
+        center = self.image_center
+        # 3. Return the offset in arcseconds
+        return (target_pos - center) * 0.11
+    
+    @property
+    def unit(self) -> str:
+        """
+        Return the unit of the data in the first extension. Should be MJy/sr, unless converted.
+        """
+        return self.hdul[1].header['BUNIT'].strip()
+    
+    @property
+    def n_segments(self) -> int:
+        """
+        Returns the total number of segments for this observation.
+        """
+        return self.hdul[0].header.get('EXSEGTOT', 1)
+    
+    @property
+    def segment_index(self) -> int:
+        """
+        Returns the index of this segment (0-based) in all segments.
+        """
+        return self.hdul[0].header.get('EXSEGNUM', 1) - 1
+    
+    @property
+    def integration_range(self) -> tuple[int]:
+        """
+        Returns the range of integrations (start, end) for this segment.
+        """
+        start = self.hdul[0].header.get('INTSTART', 1)
+        end = self.hdul[0].header.get('INTEND', self.nints)
+        return (start, end)
+    
+    @property
+    def integration_count(self) -> int:
+        """
+        Returns the number of integrations in this segment.
+        """
+        start, end = self.integration_range
+        return end - start + 1
+    
+    @property
+    def is_miri_coronagraphy(self) -> bool:
+        """
+        Returns True if the observation is a MIRI coronagraphy observation, False otherwise.
+        """
+        return self.filter.upper() in self.miri_coronagraph_centers.keys()
+    
+    @property
+    def original_directory(self) -> list[str]:
+        """
+        Returns the original directories of the file if it has
+        been moved around by `mirix_rdi`.
+        """
+        if not "ORIGDIR" in self.hdul[0].header:
+            return []
+        return self.hdul[0].header["ORIGDIR"].split(",")
+    
+
+    # ---------- #
+    # !-- ID --! #
+    # ---------- #
+
+    @property
+    def unique_observation_id(self) -> str:
+        """
+        Unique observation ID (the one form the fits file, but with the dither index and observation number
+        to make it truely unique for each segment of each observation).
+
+        To get the unique ID from the fits files, use `jfits.unique_observation_id.rsplit('d', 1)[0]`.
+        """
+        return self.hdul[0].header['OBS_ID'].strip() + "d" + (str(self.dither_i) if self.dither else '0') + "o" + str(self.observation_number)
+    
+    @staticmethod
+    def get_unique_observation_ID(filepath:str) -> str:
+        """
+        For a given filepath, returns the unique observation ID, loaded from the header, without
+        loading the full data.
+        """
+        header = fits.getheader(filepath, ext=0)
+        dither_i = header.get('PATT_NUM', 1) - 1 if header.get('PATTTYPE', 'NONE').strip() != 'NONE' else 0
+        return header['OBS_ID'].strip() + "d" + (str(dither_i) if dither_i else '0') + "o" + str(header['OBSERVTN'])
+
+    @staticmethod
+    def get_segment_number(filepath:str) -> int:
+        """
+        For a given filepath, returns the segment number, loaded from the header, without
+        loading the full data.
+        """
+        header = fits.getheader(filepath, ext=0)
+        return header.get('EXSEGNUM', 1) - 1
+
+    # ------------ #
+    # !-- Meta --! #
+    # ------------ #
+
+    @check_imports("jwst")
+    def steps(self) -> dict:
+        """
+        Loads the fit file with the `jwst` package and returns a dictionnary
+        with keys being the names of the steps of the JWST pipeline, and values
+        being wether they were applied or not.
+        """
+        from jwst import datamodels
+        dm = datamodels.open(self._filepath)
+        meta_steps = dict(dm.meta.cal_step.items())
+        meta_steps = {k: v.lower()=="complete" for k, v in meta_steps.items()}
+        return meta_steps
+    
+
+
+    # ------------------- #
+    # !-- Propcessing --! #
+    # ------------------- #
+
+    def toJy(self) -> None:
+        """
+        Converts the data from MJy/sr to Jy/pixel, in place.
+        """
+        if self.unit.lower() =="jy/pixel":
+            return # alreay in jy per pixel
+        assert "mjy" in self.unit.lower(), f"Data is not in 'MJy/sr', cannot convert to Jy/pixel. Current unit: {self.unit}"
+
+        from .conversion_utils import convert_Mjysr_to_jypxl
+        self.apply(convert_Mjysr_to_jypxl, on_extensions=['SCI', 'ERR', 'VAR_POISSON', 'VAR_RNOISE', 'VAR_FLAT'])
+        self.apply(convert_Mjysr_to_jypxl, on_extensions=['VAR_POISSON', 'VAR_RNOISE', 'VAR_FLAT']) # all are var -> need to apply a second time
+        self.hdul[1].header['BUNIT'] = 'Jy/pixel'
+    
+    @check_imports("jwst")
+    def remove_flagged_pixels(
+        self,
+        flags: list[str] = ["DO_NOT_USE", "SATURATED", "DEAD", "HOT"]
+    ):
+        """
+        Sets pixels flagged by the JWST pipeline to NaNs.
+        """
+        from jwst.datamodels import dqflags
+        bad_flags = np.bitwise_or.reduce([dqflags.pixel[flag_name] for flag_name in flags])
+        bad_pixels_mask = (self.dq & bad_flags) != 0
+        self.apply(
+            lambda data: np.where(bad_pixels_mask, np.nan, data),
+            on_extensions=['SCI', 'ERR', 'VAR_POISSON', 'VAR_RNOISE', 'VAR_FLAT']
+        )
+
+    def fill_nans(self):
+        """Fill NaN values in the data and everything else as well"""
+        from .fft_utils import fill_nans_image
+        self.apply(
+            fill_nans_image,
+            on_extensions=['SCI', 'ERR', 'VAR_POISSON', 'VAR_RNOISE', 'VAR_FLAT']
+        )
+
+    def remove_background(self):
+        """Remove the background from the data, by subtracting the median of the pixels in an annulus around the star."""
+        from .bkgsub_utils import remove_background
+        self.apply(
+            remove_background,
+            on_extensions=['SCI']
+        )
+    
+    def remove_background_poly(self, degree:int = 1):
+        """
+        Remove the background from the data by fitting a 2d polynomial to the pixels.
+        
+        Parameters
+        ----------
+        degree: int
+            The degree of the polynomial to fit. 1 for a plane, 2 for a paraboloid, etc.
+        """
+        from .bkgsub_utils import remove_background_poly
+        self.apply(
+            lambda data: remove_background_poly(data, degree=degree),
+            on_extensions=['SCI']
+        )
+        
+    def remove_medians(self, quantile:float = 0.5):
+        """
+        Row-wise and column-wise removes the median (or any quantile) of the pixels in the data.
+        """
+        from .bkgsub_utils import remove_background_2dquantiles
+        self.apply(
+            lambda data: remove_background_2dquantiles(data, quantile=quantile),
+            on_extensions=['SCI']
+        )
+    
+    def apply_parity_flat(self):
+        """
+        Estimates the gains of different groups of pixels:
+        - even row, even column
+        - even row, odd column
+        - odd row, even column
+        - odd row, odd column
+
+        The gain correction is applied as a flat field correction.
+        The correction is very close to 1 (like 1e-3 level).
+        """
+        from .bkgsub_utils import apply_parity_flat
+        self.apply(
+            apply_parity_flat,
+            on_extensions=['SCI']
+        )
+    
+    def remove_bad_pixels(self, threshold:float = 4.0, window_size:int = 5):
+        """
+        Locate bad pixels in the data. Sets to NaN across all data
+        extensions. Run `fill_nans()` next to fill the NaNs.
+
+        Parameters
+        ----------
+        threshold: float
+            The threshold in number of standard deviations to consider a
+            pixel as bad.
+        window_size: int
+            The size of the window used to compute the mean and standard
+            deviation.
+        """
+        from .fft_utils import remove_bad_pixels
+        bad_pixels_mask = np.isnan(remove_bad_pixels(self.data, threshold=threshold, window_size=window_size))
+        self.apply(
+            lambda data: np.where(bad_pixels_mask, np.nan, data),
+            on_extensions=['SCI', 'ERR', 'VAR_POISSON', 'VAR_RNOISE', 'VAR_FLAT']
+        )
+
+    def crop_to(self, shape:tuple[int, int]):
+        """
+        Crop the data to a given shape, centered.
+        """
+        from .fft_utils import crop_to
+        self.apply(
+            lambda data: crop_to(data, shape=shape), # apply to all
+            ignore_shape=True # because the shape will change after cropping
+        )
+
+    def shift(self, dx:float, dy: float, no_subpix:bool = False):
+        """
+        Shift the data by (dx, dy) pixels.
+        Positive dx shifts to the right, positive dy shifts down.
+
+        Parameters
+        ----------
+        dx, dy: float
+            The shift in pixels. Can be fractional.
+        no_subpix: bool
+            If True, only apply the integer part of the shift, and ignore the fractional part.
+        """
+        if not no_subpix:
+            if 'DQ' in self.hdul:
+                del self.hdul['DQ'] # after interpolation, data quality no longer makes sense.
+        from .fft_utils import shift_image
+        self.apply(
+            lambda data: shift_image(data, dx=dx, dy=dy, no_subpix = no_subpix),
+        )
+
+    def center(self, no_subpix:bool = True):
+        """
+        Center the star in the image using a 2D gaussian fit.
+        """ 
+        assert self.ndim == 2, "Centering is only implemented for 2D images."
+
+        if self.is_miri_coronagraphy:
+            # shift by the known offset of the coronagraph center
+            dx, dy = -self.miri_coronagraph_centers[self.filter.upper()]
+            self.shift(dx, dy, no_subpix=no_subpix)
+            applied_dx, applied_dy = (dx, dy) if not no_subpix else (int(np.round(dx)), int(np.round(dy)))
+            # replace dictionnary so that center can't be applied twice
+            self.miri_coronagraph_centers[self.filter.upper()] = np.array([dx, dy]) - np.array([applied_dx, applied_dy])
+            return
+        
+        from .fft_utils import find_star_position
+        dx, dy = find_star_position(self.data, centered = True)
+        self.shift(-dx, -dy, no_subpix=no_subpix)
+
+    def align(
+        self,
+        image_array2d:np.ndarray,
+        no_subpix:bool = False,
+        max_shift: int = None,
+        auto_initialize:bool = True
+    ):
+        """
+        Align the star in the image to the star in the provided image.
+
+        Parameters
+        ----------
+        image_array2d: np.ndarray
+            A 2D image to which the present image will be aligned, for optimal RDI.
+        no_subpix: bool
+            If True, only apply the integer part of the shift, and ignore the fractional part.
+        max_shift: int
+            The maximum shift in pixels to apply. If the optimal shift is larger than this, it
+            is set to this value. This is useful to avoid crazy shifts due to bad data or a failed fit.
+        auto_initialize: bool
+            If True, the method will first try to automatically initialize the shift by aligning maximal
+            pixels. This works very well for MIRI Imaging, but not coronagraphy, as it might try
+            to align different blobs of the coronagraphic PSFs.
+        """
+        assert self.ndim == 2, "Alignement is only implemented for 2D images."
+        from .fft_utils import get_optimal_shift
+        dx, dy = get_optimal_shift(image_array2d, self.data, max_shift=max_shift, auto_initialize=auto_initialize)
+        self.shift(dx, dy, no_subpix=no_subpix)
+
+
+    def align2north(
+        self,
+        image_array2d: np.ndarray
+    ) -> np.ndarray:
+        """
+        Rotates the image, assumed to have the same orientation as the present `JFits` object,
+        (for instance residuals) to align with north up, east left, based on the WCS of the present
+        `JFits` object.
+
+        Can be an image of any dimension, only the last two dimensions will be rotated.
+        """
+        from scipy.ndimage import rotate
+
+        # Use a reference pixel near the image center, then measure the local
+        # sky direction of +North in pixel space from the WCS.
+        x0 = (image_array2d.shape[1] - 1) / 2
+        y0 = (image_array2d.shape[0] - 1) / 2
+
+        sky0 = SkyCoord.from_pixel(x0, y0, self.wcs)
+        sky_north = sky0.directional_offset_by(0 * u.deg, 1 * u.arcsec)
+        xN, yN = sky_north.to_pixel(self.wcs)
+
+        north_vec = np.array([xN - x0, yN - y0])
+
+        # Angle between the measured north direction and the positive vertical axis.
+        # Rotating by this angle puts north up and east left.
+        rotation_angle_deg = np.degrees(np.arctan2(north_vec[0], north_vec[1]))
+
+        return rotate(
+            image_array2d,
+            -rotation_angle_deg, # scipy convention
+            reshape=False,
+            order=1,
+            mode='constant',
+            cval=np.nan,
+            prefilter=True,
+            axes=(-2, -1)
+        )
+
+
+    # -------------------------- #
+    # !-- Combine N Collapse --! #
+    # -------------------------- #
+
+    @staticmethod
+    def concatenate_segments(segments:list['JFits'], int_dim:int = 0) -> 'JFits':
+        """
+        Concatenates multiple segments of the same observation
+        into a single JFits object, by concatenating the data and
+        all the extensions along the integration axis (axis 0).
+
+        Parameters
+        ----------
+        segments: list of JFits
+            The segments to concatenate. Must all correspond to the same observation, and be of the same
+            type (uncal, rate, cal, rateints or calints).
+        int_dim: int
+            The dimension of the integration axis. Set to None if the integration
+            dimension has already been collapsed (if you work on cals for instance).
+            If so, one dimension will be added to the data for concatenation, then
+            removed after concatenation by collapsing (averaging) along this dimension,
+            weighted by the number of integrations in each segment.
+        
+        """
+
+        # 1. Check that all segments correspond to the same observation
+        assert all(seg.unique_observation_id == segments[0].unique_observation_id for seg in segments), "All segments must have the same observation id. Cannot combine them."
+        assert all(seg.type == segments[0].type for seg in segments), "All segments must have the same type (uncal, rate, cal, rateints or calints). Cannot combine them."
+        assert all(seg.ndim == segments[0].ndim for seg in segments), "All segments must have the same number of dimensions. Cannot combine them."
+        if segments[0].ndim == 2:
+            int_dim = None
+        if int_dim is not None and int_dim != 0:
+            raise NotImplementedError("As the number of integrations is not constant between segments, concatenating segments on something other than integration dimension (0 or None) is impossible.")
+
+        # 2. Sort segments by their segment index
+        segments = sorted(segments, key=lambda seg: seg.segment_index)
+        # check that all segments are present
+        expected_indices = list(range(segments[0].n_segments))
+        actual_indices = [seg.segment_index for seg in segments]
+        assert expected_indices == actual_indices, f"Segments are missing or duplicated. Expected segment indices: {expected_indices}, actual segment indices: {actual_indices}. Cannot combine them."
+
+        # 3. Create the result file (a copy of the first segment)
+        result = segments[0].copy()
+        if int_dim is None:
+            integration_counts = np.array([seg.integration_count for seg in segments])
+            weights = integration_counts / np.sum(integration_counts)
+        
+
+        # 4. Concatenate the data and all the extensions along axis 0 (data might be 2, 3 or 4D).
+        for ext in list(result.hdul):
+            if ext.name in ['PRIMARY', 'ASDF', 'AREA', 'INT_TIMES']:
+                continue # skip non-data extensions
+            result._set_data(
+                ext.name,
+                np.concatenate(
+                    [
+                        (seg._get_data(ext.name)[None, ...] if int_dim is None else seg._get_data(ext.name))
+                        for seg in segments
+                    ],
+                    axis=(0 if int_dim is None else int_dim)
+                ),
+                _ignore_shape=True
+            )
+        # 5. If 2D, collapse by averaging
+
+        if int_dim is None:
+            if result.ndim == 3:
+                weights = weights.reshape(-1, 1, 1)
+            elif result.ndim == 4:
+                weights = weights.reshape(-1, 1, 1, 1)
+            else:
+                raise ValueError(f"Invalid number of dimensions {result.ndim} for concatenated data. Expected 2, 3 or 4.")
+
+            for ext in list(result.hdul):
+                if ext.name in ['PRIMARY', 'ASDF', 'AREA', 'INT_TIMES']:
+                    continue # skip non-data extensions
+                data = result._get_data(ext.name)
+                if ext.name == 'SCI':
+                    collapsed_data = np.sum(data * weights, axis=0)
+                elif ext.name == "ERR":
+                    var = data**2
+                    collapsed_var = np.sum(var * weights**2, axis=0)
+                    collapsed_data = np.sqrt(collapsed_var)
+                elif ext.name == 'DQ':
+                    collapsed_data = np.bitwise_or.reduce(data.astype(np.uint32), axis=0)
+                elif ext.name.startswith('VAR'):
+                    collapsed_data = np.sum(data * weights**2, axis=0)
+                else:
+                    Message(f"Deleting unknown extension; {cstr((ext.name)):r}", "!")
+                    del result.hdul[ext.name]
+                    collapsed_data = None
+                    # these extension are unknown to JFits, drop them
+                    # assume mean
+                if collapsed_data is not None:
+                    result._set_data(ext.name, collapsed_data, _ignore_shape=True)
+
+        # 6. Update the header to signify that there aren't mulitple segments anymore.
+        total_nints = sum([jf.integration_count for jf in segments])
+
+        result.hdul[0].header['EXSEGTOT'] = 1
+        result.hdul[0].header['EXSEGNUM'] = 1
+        result.hdul[0].header['INTSTART'] = 1
+        result.hdul[0].header['INTEND'] = total_nints
+
+        return result
+    
+
+    def collapsed(
+        self,
+        dim: int = 0
+    ) -> "JFits":
+        """
+        Collapses the data by averaging along the specified dimension (default is -3, the integration axis), and propagating the uncertainties accordingly.
+        Does not modify the original object.
+
+        This can only be called on 3D (ints) and 4D (int + groups) data.
+        """
+        self = self.copy() # avoid modifying the original object
+
+        # 1. Check Dimensions
+        if dim < 0:
+            dim = self.ndim + dim
+        assert 0 <= dim < self.ndim, f"Invalid dimension {dim} for data with {self.ndim} dimensions."
+        
+        # 2. Collapse data
+        for ext in list(self.hdul):
+            if ext.name in ['PRIMARY', 'ASDF', 'AREA', 'INT_TIMES']:
+                continue # skip non-data extensions
+            if ext.name == 'SCI':
+                self._set_data(
+                    ext.name,
+                    np.nanmean(self._get_data(ext.name), axis=dim),
+                    _ignore_shape=True
+                )
+            elif ext.name.startswith('ERR'):
+                var = self._get_data(ext.name)**2
+                n_data_not_nan = np.sum(~np.isnan(var), axis=dim).astype(np.float32)
+                n_data_not_nan[n_data_not_nan == 0] = np.nan # avoid dividing by zero
+                collapsed_var = np.nansum(var, axis=dim) / n_data_not_nan**2 # var of the mean is the sum of the vars divided by n^2
+                self._set_data(
+                    ext.name,
+                    np.sqrt(collapsed_var),
+                    _ignore_shape=True
+                )
+            elif ext.name.startswith('VAR'):
+                var = self._get_data(ext.name)
+                n_data_not_nan = np.sum(~np.isnan(var), axis=dim).astype(np.float32)
+                n_data_not_nan[n_data_not_nan == 0] = np.nan # avoid dividing by zero
+                collapsed_var = np.nansum(var, axis=dim) / n_data_not_nan**2
+                self._set_data(
+                    ext.name,
+                    collapsed_var,
+                    _ignore_shape=True
+                )
+            elif ext.name == 'DQ':
+                self._set_data(
+                    ext.name,
+                    np.bitwise_or.reduce(self._get_data(ext.name).astype(np.uint32), axis=dim),
+                    _ignore_shape=True
+                )
+            else:
+                # for other extensions, we don't know them => delete
+                Message(f"Deleting unknown extension; {cstr((ext.name)):r}", "!")
+                del self.hdul[ext.name]
+        return self
+    
+
+    # ------------------------- #
+    # !-- Error Propagation --! #
+    # ------------------------- #
+
+    def __add__(self, other: "JFits") -> "JFits":
+        """
+        Add two JFits objects together while propagating uncertainties.
+        """
+
+        if not isinstance(other, JFits) and other == 0:
+            return self.copy() # adding zero returns a copy of self --> support for sum()
+
+        assert isinstance(other, JFits), "Can only add JFits objects."
+        assert self.shape == other.shape, f"Data shapes must match for addition. Got {self.shape} and {other.shape}."
+        result = self.copy()
+
+        for ext in list(result.hdul):
+            if ext.name in ['PRIMARY', 'ASDF', 'AREA', 'INT_TIMES']:
+                continue # skip non-data extensions
+            if ext.name not in other.hdul:
+                del result.hdul[ext.name] # if the extension is not present in the other JFits,
+                # we cannot propagate it, so we remove it from the result.
+            elif ext.name == "SCI":
+                result._set_data(
+                    ext.name,
+                    self._get_data(ext.name) + other._get_data(ext.name)
+                )
+            elif ext.name == "ERR":
+                var1 = self._get_data(ext.name)**2
+                var2 = other._get_data(ext.name)**2
+                result._set_data(
+                    ext.name,
+                    np.sqrt(var1 + var2)
+                )
+            elif ext.name.startswith('VAR'):
+                result._set_data(
+                    ext.name,
+                    self._get_data(ext.name) + other._get_data(ext.name)
+                )
+            elif ext.name == 'DQ':
+                result._set_data(
+                    ext.name,
+                    np.bitwise_or(self._get_data(ext.name).astype(np.uint32), other._get_data(ext.name).astype(np.uint32))
+                )
+            else:
+                # for other extensions, remove them because i don't know what to do with them
+                Message(f"Deleting unknown extension; {cstr((ext.name)):r}", "!")
+                del result.hdul[ext.name]
+
+        return result
+
+    __radd__ = __add__  # support sum()
+
+    def __mul__(self, scalar: float) -> "JFits":
+        """
+        Multiply JFits data by a scalar while propagating uncertainties.
+        """
+        assert isinstance(scalar, (int, float)), "Can only multiply by a scalar."
+        result = self.copy()
+
+        for ext in list(result.hdul):
+            if ext.name in ['PRIMARY', 'ASDF', 'AREA', 'INT_TIMES']:
+                continue # skip non-data extensions
+            if ext.name == "SCI":
+                result._set_data(
+                    ext.name,
+                    self._get_data(ext.name) * scalar
+                )
+            elif ext.name == "ERR":
+                result._set_data(
+                    ext.name,
+                    self._get_data(ext.name) * abs(scalar)
+                )
+            elif ext.name.startswith('VAR'):
+                result._set_data(
+                    ext.name,
+                    self._get_data(ext.name) * (scalar ** 2)
+                )
+            elif ext.name == 'DQ':
+                pass
+            else:
+                # for other extensions, we simply multiply them, but there shouldn't be any anyway
+                result._set_data(
+                    ext.name,
+                    self._get_data(ext.name) * scalar
+                )
+        return result
+
+     
+    def __sub__(self, other: "JFits") -> "JFits":
+        """
+        Subtract two JFits objects while propagating uncertainties.
+        """
+        # we use multiplication by -1 and addition
+        return self + (other * -1)
+    
+    def __truediv__(self, scalar: float) -> "JFits":
+        """
+        Divide JFits data by a scalar while propagating uncertainties.
+        """
+        assert isinstance(scalar, (int, float)), "Can only divide by a scalar."
+        assert scalar != 0, "Cannot divide by zero."
+        return self * (1 / scalar)
+    
+    @staticmethod
+    def min(jfits_list: list["JFits"]) -> "JFits":
+        """
+        Returns a JFits object containing the minimum value at each pixel
+        across a list of JFits objects.
+        
+        Uncertainties are propagated by taking the uncertainty from the
+        JFits that provided the minimum value at each pixel.
+        """
+        assert len(jfits_list) > 1, "At least two JFits objects are required."
+        shapes = [jf.data.shape for jf in jfits_list]
+        assert all(s == shapes[0] for s in shapes), "All JFits data must have the same shape."
+        
+        # Stack data arrays
+        data_stack = np.array([jf.data for jf in jfits_list])
+        nan_mask = np.all(np.isnan(data_stack), axis=0) # mask of pixels that are nan in all JFits
+        safe_stack = np.where(np.isnan(data_stack), np.inf, data_stack) # nans are ignored this way, inf can never be min
+        min_data = np.nanmin(safe_stack, axis=0)
+        winner_idx = np.nanargmin(safe_stack, axis=0) # index of the JFits that has the
+        # minimum value at each pixel
+        min_data[nan_mask] = np.nan # put back nans where all were nans
+        
+        # Create result JFits
+        result = jfits_list[0].copy()
+        result.data = min_data
+
+        # Propagate uncertainties
+        for ext in list(result.hdul):
+            if ext.name in ['PRIMARY', 'ASDF', 'AREA', 'INT_TIMES']:
+                continue # skip non-data extensions
+            selected = np.take_along_axis(
+                np.array([jf._get_data(ext.name) for jf in jfits_list]),
+                winner_idx[None, ...],
+                axis=0
+            )[0] # take the data from the winning JFits at each pixel
+            result.hdul[ext.name].data = selected        
+        return result
+    
+    @staticmethod
+    def max(jfits_list: list["JFits"]) -> "JFits":
+        """
+        Returns a JFits object containing the maximum value at each pixel
+        across a list of JFits objects.
+        
+        Uncertainties are propagated by taking the uncertainty from the
+        JFits that provided the maximum value at each pixel.
+
+        Uses minimum function after multiplying by -1.
+        """
+        neg_jfits_list = [jf * -1 for jf in jfits_list]
+        neg_max_jf = JFits.min(neg_jfits_list)
+        return neg_max_jf * -1
+    
+    @staticmethod
+    def mean(jfits_list: list["JFits"]) -> "JFits":
+        """
+        Returns a JFits object containing the mean value at each pixel
+        across a list of JFits objects.
+        
+        Uncertainties are propagated by taking the quadrature sum of
+        uncertainties divided by the number of JFits.
+        """
+        return sum(jfits_list) / len(jfits_list)
+    
+    @staticmethod
+    def median(jfits_list: list["JFits"]) -> "JFits":
+        """
+        Returns a JFits object containing the median value at each pixel
+        across a list of JFits objects.
+        
+        For this, takes the mean and propagates as for the mean, an proceeds to mulitply
+        every uncertainty by sqrt(pi/2) to account for the median vs mean difference.
+        """
+        out = JFits.mean(jfits_list)
+        # correct propagation for errors
+        out._set_data(
+            'ERR',
+            out._get_data('ERR') * np.sqrt(np.pi / 2)
+        )
+        for ext in list(out.hdul):
+            if ext.name.startswith('VAR_'):
+                out._set_data(
+                    ext.name,
+                    out._get_data(ext.name) * (np.pi / 2)
+                )
+                
+        # replace data by median
+        out.data = np.median([jf.data for jf in jfits_list], axis=0)
+        return out
+    
+    @staticmethod
+    def apply_rdi(image_jfits:"JFits", reference_jfits:"JFits", mask: np.ndarray = None, allow_intercept:bool = True) -> "JFits":
+        """
+        Apply Reference Differential Imaging (RDI) by subtracting the reference image from the science image. Finds the optimal scaling factor to minimize the residuals.
+        Unlike the standard `apply_rdi` function, this one propagates uncertainties.
+
+        Parameters
+        ----------
+        image_jfits : JFits
+            The science image JFits object.
+        reference_jfits : JFits
+            The reference image JFits object.
+        mask : np.ndarray, optional
+            A boolean mask to define the region for scaling factor calculation. If None, uses the entire image.
+        allow_intercept : bool, optional
+            Whether to allow for a non-zero intercept in the scaling. Default is True.
+
+        Returns
+        -------
+        JFits
+            The residual JFits object after RDI subtraction, with error propagated.
+        """
+        if mask is None:
+            mask = np.ones_like(image_jfits.data, dtype=bool)
+        
+        if allow_intercept:
+            image_jfits = image_jfits.copy()
+            reference_jfits = reference_jfits.copy()
+            image_jfits.data = image_jfits.data - np.mean(image_jfits.data[mask])
+            reference_jfits.data = reference_jfits.data - np.mean(reference_jfits.data[mask])
+        
+        scale_factor = np.sum(image_jfits.data[mask] * reference_jfits.data[mask]) / np.sum(reference_jfits.data[mask]**2)
+        return image_jfits - scale_factor * reference_jfits
+
+
+    
+    # ---------------- #
+    # !-- Wrappers --! #
+    # ---------------- #
+
+    def is_target(self, name:str) -> bool:
+        """
+        Check wether the target name matches the given name.
+        """
+        return oplanet.is_star_alias(self._target, name)
+    
+    def stpsf(self) -> np.ndarray:
+        """
+        Returns a synthetic PSF for the observation, at the correct position.
+        """
+        assert self.ndim == 2, "PSF generation is only implemented for 2D images."
+        from .psf_utils import get_psf, crop_to
+
+        if hasattr(self, "_cached_psf"):
+            psf = self._cached_psf
+        else:
+            psf = get_psf(
+                self.filter,
+                oversample=4 if self.is_miri_coronagraphy else 1, # for coronagraphy, we need a higher oversampling to get the center right
+                downsample_factor=4 if self.is_miri_coronagraphy else 1
+            )
+            self._cached_psf = psf
+
+        # crop to image size
+        shape = self.data.shape[-2:]
+        psf = crop_to(psf, shape=shape)
+        # align
+        if self.ndim == 2:
+            if not self.is_miri_coronagraphy:
+                from .fft_utils import align_image
+                psf = align_image(psf, self.data)
+            else:
+                from .fft_utils import get_optimal_shift, shift_image
+                dx, dy = get_optimal_shift(self.data, psf, auto_initialize=False)
+                psf = shift_image(psf, dx=dx, dy=dy)
+        return psf
+
+    
+
+    # ----------------------- #
+    # !-- Context Manager --! #
+    # ----------------------- #
+
+    def psfsub(_self):
+        """
+        Returns a context manager that subtracts a synthetic PSF from the data when entering,
+        and adds it back when exiting, so that the original data is not modified outside of
+        the context. This can be useful to perform operations that might be biased by the 
+        presence of the star as the center, such as finding bad pixel.
+        """
+
+        class PSFSubContext:
+            def __init__(self, jfits: "JFits"):
+                self.jfits = jfits
+                self.psf = None
+            
+            def __enter__(self):
+                from .psf_utils import get_psf
+                from .fft_utils import apply_rdi, fill_nans_image
+
+                psf = self.jfits.stpsf()
+                residuals = apply_rdi(self.jfits.data, psf, allow_intercept=True)
+                subtracted_psf = self.jfits.data - residuals # this has nans now!
+                self.jfits._temp_subtracted_psf = fill_nans_image(subtracted_psf) # i don't like it very much...
+                
+                self.jfits.data -= self.jfits._temp_subtracted_psf # subtract the PSF from the data
+                return self.jfits
+            
+            def __exit__(self, exc_type, exc_val, exc_tb):
+                self.jfits.data += self.jfits._temp_subtracted_psf
+                self.jfits._temp_subtracted_psf = None # remove the temporary attribute
+
+        return PSFSubContext(_self)
+    
+    def measure_flux(self) -> float:
+        """
+        Measures the flux of the star in the image by fitting a PSF
+        to the data. Not available for coronagraphic data.
+        """
+        assert not self.is_miri_coronagraphy, "Flux measurement is not implemented for coronagraphic data."
+        with self.psfsub():
+            flux = np.sum(self._temp_subtracted_psf) / np.sum(self.stpsf())
+        return flux
+
+    # ------------------ #
+    # !-- Simulation --! #
+    # ------------------ #
+    
+    def sim(self) -> "JFits":
+        """
+        Returns a simulated version of the `JFits` object, by replacing the data with a synthetic PSF
+        with flux correponding to the remeasured flux in the image, background level corresponding
+        to the measured background level in the image, and adding gaussian noise corresponding to 
+        the noise level present in the `ERR` extension of the `JFits` object.
+        """
+        # 1. Estimate the background level
+        from .bkgsub_utils import remove_background
+        background_level = self.data - remove_background(self.data)
+        
+        # 2. Measure the flux of the star
+        flux = self.measure_flux()
+        
+        # 3. Get the synthetic PSF
+        psf = self.stpsf()
+        
+        # 4. Get the photon noise
+        noisy_data = np.random.normal(loc=0, scale=self.error)
+        
+        # 5. Create the simulated data
+        simulated_data = flux * psf + background_level + noisy_data
+        
+        # 6. Return the JFits object
+        jf = self.copy()
+        jf.data = simulated_data
+        return jf
+    
+    @staticmethod
+    def etc(
+        star_name:str,
+        date:str|int,
+        filter:str,
+        exposure_time:float
+    ) -> np.ndarray:
+        """
+        Returns a simulated JWST observation with scaled PSF and background level.
+        Counts the expected number of photons corresponding to this flux and this
+        exposure time. Deduce the random noise to apply to the image.
+        """
+        # 1. Get the synthetic PSF
+        from .psf_utils import get_psf
+        psf = get_psf(filter)
+        
+        # 2. Get the flux of the star
+        from oplanet import get_photometry_jy
+        flux_jy = get_photometry_jy(star_name, filter)
+        
+        # 3. Get background level
+        from .bkgsub_utils import get_jwst_background, get_photon_noise
+        background_level = get_jwst_background(star_name, date, filter)
+        
+        # 4. Simulate the full, noiseless image
+        image = flux_jy * psf + background_level
+        
+        # 5. Get the photon noise
+        noise = get_photon_noise(image, filter, exposure_time)
+        
+        # 6. Add noise to the image
+        noisy_image = image + np.random.poisson(noise)
+        
+        return noisy_image
+        
+        
+    
+
+    # ---------- #
+    # !-- IO --! #
+    # ---------- #
+
+    def nice_filename(self) -> str:
+        """
+        Returns a nice filename for the fits file, so that it becomes more
+        readable and easier to query.
+        """
+        # 1. Build the output filename
+        # build output filename
+        target_name = f'target-{self.target.lower().replace(" ", "-").replace("_", "-")}'
+        obs_number = f"obs-{self.observation_number}"
+        subarray = f"sub-{self.subarray.lower()}"
+        date_obs = f"date-{self.observation_date}"
+        filter_name = f"filter-{self.filter.lower()}"
+        pid = f"pid-{self.pid}"
+        dither = f"dither-{str(self.dither_i) if self.dither else 'none'}"
+        unique_id = f"uid-{self.unique_observation_id}"
+        suffix = f"{self.type}.fits"
+        filename = "_".join([
+            f"jwst-{self.detector.lower()}",
+            pid,
+            filter_name,
+            target_name,
+            obs_number,
+            date_obs,
+            subarray,
+            dither,
+            unique_id,
+            suffix
+        ])
+        return filename
+    
+    def save(self, filepath:str):
+        """
+        Saves the fits file to the given filepath.
+        """
+        self.hdul.writeto(filepath, overwrite=True)
+        
+    def reset(self):
+        """
+        Reset the data to the original data, before any modification.
+        This basically reloeds the file.
+        """
+        self.hdul.close()
+        self.__init__(self._filepath)
+        
+    
+    @staticmethod
+    def get_info_from_filename(nice_filename:str) -> dict:
+        """
+        Extracts the information from a nice filename generated by the `nice_filename()` method, and returns it as a dictionnary.
+        """
+        filename_parts = nice_filename.split("_")
+        filename_values = [
+            part.split("-", 1)[1] if "-" in part else part
+            for part in filename_parts
+        ]
+        keys = ["instrument", "pid", "filter", "target", "obs_number", "date", "subarray", "dither", "unique_id", "type"]
+        info = dict(zip(keys, filename_values))
+        info["type"] = info["type"].split(".")[0] # remove .fits
+        info["obs_number"] = int(info["obs_number"])
+        info["pid"] = int(info["pid"])
+        info["target"] = info["target"].upper().replace("OFFSET", "").replace("BACKGROUND","").replace("BKG","").strip()
+        return info
+    
+    @check_paths("MIRIX_RDI", check_existence=False)
+    @staticmethod
+    def find_files(
+        folder:str = None,
+        target_name:str | None = None,
+        filter_name:str | None = None,
+        pid:int | None = None,
+        observation_number:int | None = None,
+        subarray:str | None = None,
+        date:str | None = None,
+        type:Literal["uncal", "rate", "cal", "rateints", "calints", "grp", "ramp"] | None = None
+    ) -> list[str]:
+        """
+        In a given folder, find all the JWST fits files that match the given criteria,
+        provided that these files have been renamed with the `nice_filename()` method.
+
+        Parameters
+        ----------
+        folder: str
+            The folder in which to search for the files. Defaults to `os.environ["MIRIX_RDI"]`.
+        target_name: str | None
+            The name of the target to match. If None, matches all targets.
+        filter_name: str | None
+            The name of the filter to match. If None, matches all filters.
+        pid: int | None
+            The pipeline ID to match. If None, matches all pipeline IDs.
+        observation_number: int | None
+            The observation number to match. If None, matches all observation numbers.
+        subarray: str | None
+            The subarray to match. If None, matches all subarrays.
+        date: str | None
+            The date to match. If None, matches all dates.
+        type: Literal["uncal", "rate", "cal", "rateints", "calints", "grp", "ramp"] | None
+            The type of the file to match. If None, matches all types.
+        """
+        if folder is None:
+            folder = os.environ["MIRIX_RDI"]
+
+        assert os.path.isdir(folder), f"Folder {folder} does not exist."
+        # 1. List all files in the folder and subfolders
+        from pathlib import Path
+        all_files = [str(f) for f in Path(folder).rglob("*.fits")]
+        # 2. Filter files that match the criteria
+        shallow_matching_files = []
+        # first we simply check "in" for some of the parameters
+        for filepath in all_files:
+            filename = os.path.basename(filepath)
+            if pid is not None and f"pid-{pid}" not in filename:
+                continue
+            if filter_name is not None and f"filter-{filter_name.lower()}" not in filename:
+                continue
+            if observation_number is not None and f"obs-{observation_number}" not in filename:
+                continue
+            if subarray is not None and f"sub-{subarray.lower()}" not in filename:
+                continue
+            if date is not None and f"date-{date}" not in filename:
+                continue
+            if not os.path.basename(filename).startswith("jw"):
+                continue
+            if type is not None and not filename.endswith(f"{type.lower()}.fits"):
+                continue
+            shallow_matching_files.append(filepath)
+        # 3. Do a second, more precise filtering
+        matching_files = []
+        for filepath in shallow_matching_files:
+            filename = os.path.basename(filepath)
+            if not filename.endswith(".fits"):
+                continue
+            try:
+                info = JFits.get_info_from_filename(filename)
+                if target_name is not None and not oplanet.is_star_alias(info["target"].upper(), target_name.upper()):
+                    continue
+                if filter_name is not None and info["filter"].lower() != filter_name.lower():
+                    continue
+                if pid is not None and info["pid"] != pid:
+                    continue
+                if observation_number is not None and info["obs_number"] != observation_number:
+                    continue
+                if subarray is not None and info["subarray"].lower() != subarray.lower():
+                    continue
+                if date is not None and info["date"] != date:
+                    continue
+                if type is not None and info["type"] != type:
+                    continue
+                matching_files.append(filepath)
+            except Exception as e:
+                if all(param is None for param in [target_name, filter_name, pid, observation_number, subarray, date]):
+                    matching_files.append(filepath)
+                else:
+                    continue # skip files that do not match the nice filename format
+        return matching_files
+    
+
+
+    # ----------- #
+    # !--Plot --! #
+    # ----------- #
+
+    def plot(
+        self,
+        qmin:float = 0.001,
+        qmax:float = None,
+        vmin:float = None,
+        vmax:float = None,
+        log_scale:bool = None,
+        colormap:Literal['viridis', 'plasma', 'inferno', 'magma', 'cividis', 'hsv', 'bwr'] = 'cividis',
+        colorbar_shrink:float = 1.0,
+        symmetric_colorbar:bool = False
+    ):
+        """
+        Plots on the current ax the value of the data array
+        (only available for 2d data).
+
+        Parameters
+        ----------
+        qmin: float, optional
+            Minimum quantile to use for setting the colorbar range. Only used if vmin is not set. If qmax is not set, it will be set to 1 - qmin.
+            Defaults to 0.001.
+        qmax: float, optional
+            Maximum quantile to use for setting the colorbar range. Only used if vmax is not set. If qmin is not set, it will be set to 1 - qmax.
+            Defaults to None.
+        vmin: float, optional
+            Minimum value to use for the colorbar. If not set, it will be set based on the qmin quantile.
+            Defaults to None.
+        vmax: float, optional
+            Maximum value to use for the colorbar. If not set, it will be set based on the qmax quantile.
+            Defaults to None.
+        log_scale: bool, optional
+            Whether to use a logarithmic scale for the colorbar. If not set, it will be set to True if the ratio between vmax and vmin is greater than 1e3,
+            and False otherwise.
+            Defaults to None.
+        colormap: str, optional
+            Colormap to use for the plot. Defaults to 'cividis'. Use 'hsv' for phase maps. Use 'bwr' for difference maps.
+        colorbar_shrink: float, optional
+            Shrink factor for the colorbar. Defaults to 1.0 (no shrink).
+        """
+        assert self.ndim == 2, "Plotting is only available for 2D data."
+        rgrid = RGrid.from_image(self.data)
+        import matplotlib.pyplot as plt
+        has_active_plots = bool(plt.get_fignums())
+        if not has_active_plots:
+            plt.figure(figsize=(6, 4))
+            plt.title(f"{self.target} - {self.filter}")
+        rgrid.plot(
+            self.data,
+            colorbar_label=f"Flux [{self.unit}]",
+            qmin=qmin,
+            qmax=qmax,
+            vmin=vmin,
+            vmax=vmax,  
+            log_scale=log_scale,
+            colormap=colormap,
+            colorbar_shrink=colorbar_shrink,
+            symmetric_colorbar=symmetric_colorbar
+        )
+        if not has_active_plots:
+            plt.show()
+
+    
+
+
+
+if __name__ == "__main__":
+    Message.go_root()
+    import os
+    import re
+    from pathlib import Path
+    
+    # -------------------- #
+    # !-- Test on Cals --! #
+    # -------------------- #
+
+    Message.title("Testing CAL", "!")    
+    root = Path("mirix_rdi/data")
+
+    # 1. Find files
+    cal_files = []
+    for path in root.rglob("*cal.fits"):
+        if path.is_file():
+            cal_files.append(path)
+    Message("Identified CAL files:").list(
+        [os.path.basename(f) for f in cal_files]
+    )
+
+    # 2. Open files and display the first one
+    jfits_files = [JFits(str(path)) for path in cal_files]
+    with Message("First file"):
+        jfits_files[0].info()
+
+    # 3. Test add / mul / and so on
+    jf1 = jfits_files[0]
+    jf2 = jfits_files[1]
+    jf_sum = jf1 + jf2
+    jf_scaled = jf1 * 2
+    jf_min = JFits.min([jf1, jf2])
+    jf_mean = JFits.mean([jf1, jf2])
+    jf_median = JFits.median([jf1, jf2])
+
+    # 4. Test concatenate_segments
+    # check one error level
+    err_init = np.nanmedian(jf1.error)
+    jf_merged = JFits.concatenate_segments(jfits_files, collapse_if_2d=True)
+    jf_merged.info()
+    jf_merged.display()
+    cal_err_final = np.nanmedian(jf_merged.error)
+    expected_err_final = err_init / np.sqrt(len(jfits_files))
+    with Message("Concatenation output:"):
+        Message(f"Check of the error reduction after collapsing").list({
+            "Initial error (median)": err_init,
+            "Final error (median)": cal_err_final,
+            "Expected final error (median)": expected_err_final
+        })
+
+
+    # -------------------- #
+    # !-- Test on RATE --! #
+    # -------------------- #
+
+    Message.title("Testing RATE", "!")
+    root = Path("mirix_rdi/data")
+
+    # 1. Find files
+    rate_files = []
+    for path in root.rglob("*rate.fits"):
+        if path.is_file():
+            rate_files.append(path)
+    Message("Identified RATE files:").list(
+        [os.path.basename(f) for f in rate_files]
+    )
+
+    # 2. Open files and display the first one
+    jfits_files = [JFits(str(path)) for path in rate_files]
+    with Message("First file"):
+        jfits_files[0].info()
+    
+    # 3. Test add / mul / and so on
+    jf1 = jfits_files[0]
+    jf2 = jfits_files[1]
+    jf_sum = jf1 + jf2
+    jf_scaled = jf1 * 2
+    jf_min = JFits.min([jf1, jf2])
+    jf_mean = JFits.mean([jf1, jf2])
+    jf_median = JFits.median([jf1, jf2])   
+
+    # 4. Test concatenate_segments
+    # check one error level
+    err_init = np.nanmedian(jf1.error)
+    jf_merged = JFits.concatenate_segments(jfits_files, collapse_if_2d=True)
+    jf_merged.info()
+    jf_merged.display()
+    rate_err_final = np.nanmedian(jf_merged.error)
+    expected_err_final = err_init / np.sqrt(len(jfits_files))
+    with Message("Concatenation output:"):
+        Message(f"Check of the error reduction after collapsing").list({
+            "Initial error (median)": err_init,
+            "Final error (median)": rate_err_final,
+            "Expected final error (median)": expected_err_final
+        })
+    
+
+
+    # ----------------------- #
+    # !-- Test on CALINTS --! #
+    # ----------------------- #
+
+    Message.title("Testing CALINTS", "!")
+    root = Path("mirix_rdi/data")   
+
+    # 1. Find files
+    calints_files = []
+    for path in root.rglob("*calints.fits"):
+        if path.is_file():
+            calints_files.append(path)
+    Message("Identified CALINTS files:").list(
+        [os.path.basename(f) for f in calints_files]
+    )
+
+    # 2. Open files and display the first one
+    jfits_files = [JFits(str(path)) for path in calints_files]
+    with Message("First file"):
+        jfits_files[0].info()
+
+    # 3. Test concatenate_segments
+    jf_concat = JFits.concatenate_segments(jfits_files)
+    jf_concat.info()
+    jf_concat.display()
+    
+    # 4. Test collapsing
+    jf_collapsed = jf_concat.collapsed()
+    jf_collapsed.info()
+    jf_collapsed.display()
+
+    Message("Check collapsing returns same as CAL").list({
+        "Collapsed CALINTS error": np.nanmedian(jf_collapsed.error),
+        "CAL error": cal_err_final
+    })
+    
+
+
+    # ------------------------ #
+    # !-- Test on RATEINTS --! #
+    # ------------------------ #
+
+    Message.title("Testing RATEINTS", "!")
+    root = Path("mirix_rdi/data")
+
+    # 1. Find files
+    rateints_files = []
+    for path in root.rglob("*rateints.fits"):
+        if path.is_file():
+            rateints_files.append(path)
+    Message("Identified RATEINTS files:").list(
+        [os.path.basename(f) for f in rateints_files]
+    )
+
+    # 2. Open files and display the first one
+    jfits_files = [JFits(str(path)) for path in rateints_files]
+    with Message("First file"):
+        jfits_files[0].info()
+

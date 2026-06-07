@@ -2,6 +2,9 @@
 requires = ["setuptools>=61", "wheel"]
 build-backend = "setuptools.build_meta"
 
+[tool.setuptools]
+packages = ["mirix_rdi"]
+
 [project]
 name = "mirix_rdi"
 version = "0.1.0"

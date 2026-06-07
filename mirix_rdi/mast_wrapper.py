@@ -40,7 +40,8 @@ def get_steps_dict(filters:str|list[str]) -> dict:
         'clean_flicker_noise': {"skip": True},
         'ramp_fit': {
             "skip": False,
-            "firstgroup": 6
+            "firstgroup": 6,
+            "lastgroup":None # it supports negative values!
         },
         'gain_scale': {"skip": True},
         # 2. RATE to CAL
@@ -61,7 +62,7 @@ def jwst_download(
     filters: str|list[str],
     targets: str|list[str] = None,
     _from: Literal["uncal", "rate", "cal", "rateints", "calints"] = "rate",
-    _to: Literal["uncal", "rate", "cal", "rateints", "calints", "grp"] = "cal",
+    _to: Literal["uncal", "rate", "cal", "rateints", "calints"] = "cal",
     output_folder: str = None,
     mast_folder: str = None,
     steps: dict = None,
@@ -83,8 +84,7 @@ def jwst_download(
     _from : str, optional
         The level of reduction from which to download the data. Must be one of "uncal", "rate", "cal", "rateints" or "calints". Defaults to "rate".
     _to : str, optional
-        The level of reduction to which to further reduce the data after downloading. Must be one of "uncal", "rate", "cal", "rateints", "calints" or "grp". Defaults to "cal".
-        "grp" isn't a real level of reduction, but it corresponds to the UNCAL files collapsed along the integration axis.
+        The level of reduction to which to further reduce the data after downloading. Must be one of "uncal", "rate", "cal", "rateints", "calints". Defaults to "cal".
     output_folder : str, optional
         The folder in which to save the observation files. Defaults to `os.environ["MIRIX_RDI"]`.
     mast_folder : str, optional
@@ -110,14 +110,13 @@ def jwst_download(
     rate2cal_steps = {key: value for key, value in steps.items() if key in ["bkg_subtract", "flat_field", "photom", "resample"]}
 
     # 2. Check that the combination of _from and _to is valid
-    assert _from in ["uncal", "rate", "cal", "rateints", "calints"], "_from must be one of 'uncal', 'rate', 'cal', 'rateints' or 'calints'."
-    assert _to in ["uncal", "rate", "cal", "rateints", "calints", "grp", "ramp"], "_to must be one of 'uncal', 'rate', 'cal', 'rateints', 'calints', 'ramp' or 'grp'."
+    assert _from in ["uncal", "rate", "cal", "rateints", "calints", "ramp"], "_from must be one of 'uncal', 'rate', 'cal', 'rateints' or 'calints'."
+    assert _to in ["uncal", "rate", "cal", "rateints", "calints", "ramp"], "_to must be one of 'uncal', 'rate', 'cal', 'rateints', 'calints', 'ramp'."
     
     _from = _from.lower()
     _to = _to.lower()
 
     orders = [
-        ["uncal", "grp"],
         ["uncal", "ramp"],
         ["uncal", "rate", "cal"],
         ["uncal", "rateints", "calints"]
@@ -212,23 +211,7 @@ def jwst_download(
     # -------------------------- #
 
     if _from == "uncal":
-
-        if _to == "grp":
-            # 1. Guess the output file names
-            out_filepaths = [
-                filepath.replace("uncal.fits", "grp.fits") for filepath in filepaths
-            ]
-            with Task(f"Pipeline {cstr(_from):b} to {cstr(_to):b}..."):
-                for in_filepath, out_filepath in ProgressBar(zip(filepaths, out_filepaths), size=len(filepaths)):
-                    # 2. Collapse along integration dimension
-                    if not os.path.isfile(out_filepath) or reprocess:
-                        jfits = JFits(in_filepath)
-                        jfits = jfits.collapsed(dim = 0)
-                        jfits.save(out_filepath)
-                filepaths = out_filepaths
-            _from = "grp"
-
-        elif _to in ["rate", "cal", "rateints", "calints", "ramp"]:
+        if _to in ["rate", "cal", "rateints", "calints", "ramp"]:
             # 1. Guess the output file names
             out_filepaths = [
                 filepath.replace("uncal.fits", "rateints.fits") if "ints" in _to else (
@@ -243,10 +226,18 @@ def jwst_download(
                 for in_filepath, out_filepath in ProgressBar(zip(filepaths, out_filepaths), size=len(filepaths)):
                     if not os.path.isfile(out_filepath) or reprocess:
                         from jwst.pipeline import Detector1Pipeline
+                        # get the number of groups in the 
+                        import copy
+                        steps_local = copy.deepcopy(uncal2rate_steps)
+                        if steps_local["ramp_fit"]["lastgroup"] is None:
+                            del steps_local["ramp_fit"]["lastgroup"]
+                        else:
+                            if steps_local["ramp_fit"]["lastgroup"] < 0:
+                                steps_local["ramp_fit"]["lastgroup"] = JFits(in_filepath, memmap=True).ngroups + steps_local["ramp_fit"]["lastgroup"]
                         Detector1Pipeline.call(
                             in_filepath,
                             save_results=True,
-                            steps=uncal2rate_steps,
+                            steps=steps_local,
                             output_dir=os.path.dirname(in_filepath)
                         )
                 filepaths = out_filepaths
@@ -312,7 +303,7 @@ def jwst_download(
         for obs_ID, uid_filepaths in ProgressBar(obs_ids_2_filepaths.items(), size=len(obs_ids_2_filepaths)):
             jfits_combined = JFits.concatenate_segments(
                 [JFits(filepath) for filepath in uid_filepaths],
-                int_dim = None if _to in ["grp", "cal", "rate"] else 0
+                int_dim = None if _to in ["cal", "rate"] else 0
             )
             out_filepath = os.path.join(
                 output_folder,
@@ -343,7 +334,7 @@ if __name__ == "__main__":
         filters: str,
         targets: str = "NONE",
         _from: Literal["uncal", "rate", "cal", "rateints", "calints"] = "rate",
-        _to: Literal["uncal", "rate", "cal", "rateints", "calints", "grp"] = "cal",
+        _to: Literal["uncal", "rate", "cal", "rateints", "calints"] = "cal",
         output_folder: str = "NONE",
         mast_folder: str = "NONE"
     ):
@@ -365,8 +356,7 @@ if __name__ == "__main__":
         _from : str, optional
             The level of reduction from which to download the data. Must be one of "uncal", "rate", "cal", "rateints" or "calints". Defaults to "rate".
         _to : str, optional
-            The level of reduction to which to further reduce the data after downloading. Must be one of "uncal", "rate", "cal", "rateints", "calints" or "grp". Defaults to "cal".
-            "grp" isn't a real level of reduction, but it corresponds to the UNCAL files collapsed along the integration axis.
+            The level of reduction to which to further reduce the data after downloading. Must be one of "uncal", "rate", "cal", "rateints", "calints". Defaults to "cal".
         output_folder : str, optional
             The folder in which to save the observation files. If "NONE", defaults to `os.environ["MIRIX_RDI"]`. Defaults to "NONE".
         mast_folder : str, optional

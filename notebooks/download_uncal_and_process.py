@@ -31,6 +31,7 @@ jwst_download(
     targets = ["LHS 1140", "TOI 1468"],
     _from = "uncal",
     _to = "cal",
+    steps = steps,
     output_folder = f"notebooks/data/rdi_{N_FIRST_SKIP}_{N_LAST_SKIP}",
     mast_folder = "notebooks/data/mast",
     reprocess = True

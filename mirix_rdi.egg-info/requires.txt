@@ -1,0 +1,14 @@
+numpy
+matplotlib
+pandas
+scipy
+astropy
+oakley
+oplanet
+
+[full]
+jwst
+stpsf
+jwst_backgrounds
+astroquery
+kneed

@@ -32,7 +32,7 @@ class JFits:
     """
     
 
-    def __init__(self, filepath:str):
+    def __init__(self, filepath:str, memmap:bool = False):
         """
         Loads a JWST fits file and initializes the JFits object.
 
@@ -41,10 +41,14 @@ class JFits:
         filepath: str
             The path to the fits file. Must end with `_uncal.fits`, `_rate.fits`, `_rateints.fits`, `_cal.fits` or `_calints.fits`.
             Expected to be outputs of the JWST pipeline.
+        memmap: bool
+            Wether to load the data to RAM (faster to use it, recommend) or leave it on the disk
+            (slower to use the data, faster to access the header and metadata, less RAM usage).
         """
+        self._memmap = memmap
         assert os.path.isfile(filepath), f"File {filepath} does not exist."
         self._filepath = filepath
-        self.hdul = fits.open(filepath, memmap=False)
+        self.hdul = fits.open(filepath, memmap=memmap)
         if "REFOUT" in self.hdul:
             del self.hdul["REFOUT"] # let's not use this for now
         if "GROUP" in self.hdul:
@@ -182,11 +186,11 @@ class JFits:
         # 4. Display the headers
         with Message(f"Header[{cstr(self.target):r}|{self.observation_number}|{self.observation_date}]", "!"):
             for ext_name, header_dict in headers.items():
-                data = self.hdul[ext_name].data
-                if data is not None:
-                    shape_str = str(data.shape)
-                else:
+                ndim = self.get_ext_ndim(ext_name) # let's avoid loading the data
+                if ndim == 0:
                     shape_str = "(/)"
+                else:
+                    shape_str = str(self.get_ext_shape(ext_name))
                 Message(f"Extension: {cstr(ext_name).red().bold()} {shape_str}", "?").list(header_dict)
 
     def display_steps(self) -> None:
@@ -271,11 +275,30 @@ class JFits:
     def data(self, new_data:np.ndarray) -> None: return self._set_data('SCI', new_data)
     
     @property
-    def shape(self) -> tuple[int]: return self.data.shape
+    def shape(self) -> tuple[int]: return self.get_ext_shape('SCI')
 
     @property 
-    def ndim(self) -> int: return self.data.ndim
+    def ndim(self) -> int: return self.get_ext_ndim('SCI')
     
+    def get_ext_ndim(self, ext:str) -> int:
+        """
+        Returns the number of dimensions of the data in the specified extension. Returns 0 if the extension is not present.
+        """
+        if not ext in self.hdul:
+            return 0
+        return self.hdul[ext].header["NAXIS"]
+    
+    def get_ext_shape(self, ext:str) -> tuple[int]:
+        """
+        Returns the shape of the data in the specified extension. Returns an empty tuple if the extension is not present.
+        """
+        if not ext in self.hdul:
+            return ()
+        ndim = self.get_ext_ndim(ext)
+        if ndim == 0:
+            return ()
+        return tuple(self.hdul[ext].header[f"NAXIS{i}"] for i in range(1, ndim+1))
+
     @property
     def error(self) -> np.ndarray: return self._get_data('ERR')
     
@@ -490,7 +513,7 @@ class JFits:
         """
         Returns x, y the coordinates of the center of the image. In pixels.
         """
-        y_center, x_center = (np.array(self.data.shape[-2:]) - 1) / 2
+        y_center, x_center = (np.array(self.shape[-2:]) - 1) / 2
         return np.array((x_center, y_center))
     
     @property
@@ -1446,7 +1469,7 @@ class JFits:
         This basically reloeds the file.
         """
         self.hdul.close()
-        self.__init__(self._filepath)
+        self.__init__(self._filepath, self._memmap)
         
     
     @staticmethod
@@ -1477,7 +1500,8 @@ class JFits:
         observation_number:int | None = None,
         subarray:str | None = None,
         date:str | None = None,
-        type:Literal["uncal", "rate", "cal", "rateints", "calints", "grp", "ramp"] | None = None
+        type:Literal["uncal", "rate", "cal", "rateints", "calints", "grp", "ramp"] | None = None,
+        include_subfolders:bool = True
     ) -> list[str]:
         """
         In a given folder, find all the JWST fits files that match the given criteria,
@@ -1507,8 +1531,38 @@ class JFits:
 
         assert os.path.isdir(folder), f"Folder {folder} does not exist."
         # 1. List all files in the folder and subfolders
-        from pathlib import Path
-        all_files = [str(f) for f in Path(folder).rglob("*.fits")]
+        if include_subfolders:
+            from pathlib import Path
+            all_files = [str(f) for f in Path(folder).rglob("*.fits")]
+        else:
+            all_files = [os.path.join(folder, f) for f in os.listdir(folder) if f.endswith(".fits")]
+       
+        matching_files = []
+        for filepath in all_files:
+            jf = JFits(filepath, memmap=True) # don't open data, keep it fast
+            if pid is not None and jf.pid != pid:
+                continue
+            if target_name is not None and target_name.lower().replace(" ", "").replace("_","").replace("-","").strip() != jf.target.lower().replace(" ", "").replace("_","").replace("-","").strip():
+                continue
+            if filter_name is not None and jf.filter.lower() != filter_name.lower():
+                continue
+            if observation_number is not None and jf.observation_number != observation_number:
+                continue
+            if subarray is not None and jf.subarray.lower() != subarray.lower():
+                continue
+            if date is not None and jf.observation_date != date:
+                continue
+            if not os.path.basename(filepath).startswith("jw"):
+                continue
+            if type is not None and not filepath.endswith(f"{type.lower()}.fits"):
+                continue
+            matching_files.append(filepath)
+            
+            
+            
+       
+       
+       
         # 2. Filter files that match the criteria
         shallow_matching_files = []
         # first we simply check "in" for some of the parameters
@@ -1604,7 +1658,7 @@ class JFits:
             Shrink factor for the colorbar. Defaults to 1.0 (no shrink).
         """
         assert self.ndim == 2, "Plotting is only available for 2D data."
-        rgrid = RGrid.from_image(self.data)
+        rgrid = RGrid.from_image(self.shape)
         import matplotlib.pyplot as plt
         has_active_plots = bool(plt.get_fignums())
         if not has_active_plots:
