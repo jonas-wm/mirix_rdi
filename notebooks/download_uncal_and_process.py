@@ -16,8 +16,8 @@ from mirix_rdi import *
 # !-- Download --! #
 # ---------------- #
 
-N_FIRST_SKIP = 6
-N_LAST_SKIP = 16 # LHS and TOI have 36 and 31 respectively # 16 is more or less were BFE starts => we have cut the exposure time in 3
+N_FIRST_SKIP = 10
+N_LAST_SKIP = -1 # LHS and TOI have 36 and 31 respectively # 16 is more or less were BFE starts => we have cut the exposure time in 3
 
 steps = get_steps_dict(filters="F1500W")
 

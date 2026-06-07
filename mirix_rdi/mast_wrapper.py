@@ -36,12 +36,16 @@ def get_steps_dict(filters:str|list[str]) -> dict:
         'reset': {"skip": False},
         'persistence': {"skip": False},
         'charge_migration': {"skip": True},
-        'jump': {"skip": False},
+        'jump': {
+            "skip": False,
+            "maximum_cores": 'half'
+        },
         'clean_flicker_noise': {"skip": True},
         'ramp_fit': {
             "skip": False,
             "firstgroup": 6,
-            "lastgroup":None # it supports negative values!
+            "lastgroup":None, # it supports negative values! (because my code handles it)
+            "maximum_cores": 'half'
         },
         'gain_scale': {"skip": True},
         # 2. RATE to CAL
@@ -226,14 +230,17 @@ def jwst_download(
                 for in_filepath, out_filepath in ProgressBar(zip(filepaths, out_filepaths), size=len(filepaths)):
                     if not os.path.isfile(out_filepath) or reprocess:
                         from jwst.pipeline import Detector1Pipeline
-                        # get the number of groups in the 
+                        # get the number of groups in the header
                         import copy
                         steps_local = copy.deepcopy(uncal2rate_steps)
-                        if steps_local["ramp_fit"]["lastgroup"] is None:
-                            del steps_local["ramp_fit"]["lastgroup"]
-                        else:
-                            if steps_local["ramp_fit"]["lastgroup"] < 0:
-                                steps_local["ramp_fit"]["lastgroup"] = JFits(in_filepath, memmap=True).ngroups + steps_local["ramp_fit"]["lastgroup"]
+                        if "lastgroup" in steps_local["ramp_fit"]:
+                            if steps_local["ramp_fit"]["lastgroup"] is None:
+                                del steps_local["ramp_fit"]["lastgroup"]
+                            else:
+                                if steps_local["ramp_fit"]["lastgroup"] < 0:
+                                    steps_local["ramp_fit"]["lastgroup"] = JFits(in_filepath, memmap=True).ngroups + steps_local["ramp_fit"]["lastgroup"]
+                   
+                        Message(f"Steps for {os.path.basename(in_filepath)}:").list(steps_local)
                         Detector1Pipeline.call(
                             in_filepath,
                             save_results=True,
