@@ -539,7 +539,7 @@ def get_localstd_map(
     # 1. Compute azimutal mean
     r, azimutal_mean = get_radial_profile(
         image_for_mean,
-        aggregate_func=np.nanmean,
+        aggregate_func=np.nanmedian,
     )
     _, azimutal_mean2D = get_radial_profile_2D(r, azimutal_mean, image_array2d)
 

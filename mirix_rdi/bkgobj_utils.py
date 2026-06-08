@@ -76,7 +76,8 @@ def find_sources(
     filter:str,
     star_mask: np.ndarray = None,
     nsigma: float = 10.0,
-    circularity_threshold: float = None
+    circularity_threshold: float = None,
+    positive_only:bool = False
 ) -> list[np.ndarray]:
     """
     Finds sources (regions with SNR above a specified treshold)
@@ -110,7 +111,7 @@ def find_sources(
     )
 
     # 2. Regions with SNR above the treshold
-    source_mask = np.abs(snr_map) > nsigma
+    source_mask = np.abs(snr_map) > nsigma if not positive_only else snr_map > nsigma
     
     # 3. Identify individual sources
     labeled_sources, n_sources = label(source_mask)
@@ -166,5 +167,7 @@ def fill_areas_with_rotations(
         if not np.any(nan_mask):
             break
         rotated = np.rot90(image_array2d, k=k)
+        if k!=2:
+            assert rotated.shape == image_array2d.shape, "Image must be square to be rotated by 90 or 270 degrees."
         image_array2d[nan_mask] = rotated[nan_mask]
     return image_array2d

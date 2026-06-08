@@ -107,6 +107,9 @@ class JFits:
             assert new_data.shape == self.data.shape, f"New data shape {new_data.shape} does not match original data shape {self.data.shape}."
         
         self.hdul[ext].data = new_data
+        
+    def __str__(self) -> str:
+        return f"JFits[{cstr(self.target):r}|{self.observation_number}|{self.observation_date}]"
 
 
     def apply(
@@ -330,6 +333,21 @@ class JFits:
 
     @property
     def dq(self) -> np.ndarray: return self._get_data('DQ')
+    
+    @property
+    def gdq(self) -> np.ndarray:
+        """
+        Group data quality. Only available for ramp files.
+        """
+        return self._get_data('GROUPDQ')
+    
+    @property
+    def pdq(self) -> np.ndarray:
+        """
+        Pixel data quality. Only available for ramp files.
+        """
+        return self._get_data('PIXELDQ')
+        
 
     # -------------- #
     # !-- Header --! #
@@ -433,6 +451,13 @@ class JFits:
         Returns the duration of 1 integration in seconds, rounded to the 2nd decimal.
         """
         return round(float(self.hdul[0].header['EFFINTTM']), 2)
+    
+    @property
+    def group_time_s(self) -> float:
+        """
+        Returns the duration of 1 group in seconds, rounded to the 3rd decimal.
+        """
+        return round(float(self.hdul[0].header['TGROUP']), 3)
     
     @property
     def segment_exposure_time_s(self) -> int:
@@ -758,6 +783,33 @@ class JFits:
             lambda data: crop_to(data, shape=shape), # apply to all
             ignore_shape=True # because the shape will change after cropping
         )
+        
+    def crop_empty_axes(self, treshold:float = 0.5):
+        """
+        While there are columns with more than `treshold` fraction of NaNs, 
+        crop the data by removing one column from each side.
+        Same for rows.
+        """
+        # 1. Crop columns first
+        while True:
+            col_nan_fraction = np.isnan(self.data).mean(axis=0)
+            if col_nan_fraction.max() <= treshold:
+                break
+            # crop one column from each side
+            self.apply(
+                lambda data: data[:, 1:-1],
+                ignore_shape=True
+            )
+        # 2. Then crop rows
+        while True:
+            row_nan_fraction = np.isnan(self.data).mean(axis=1)
+            if row_nan_fraction.max() <= treshold:
+                break
+            # crop one row from each side
+            self.apply(
+                lambda data: data[1:-1, :],
+                ignore_shape=True
+            )
 
     def shift(self, dx:float, dy: float, no_subpix:bool = False):
         """
@@ -1022,7 +1074,7 @@ class JFits:
                     collapsed_var,
                     _ignore_shape=True
                 )
-            elif ext.name == 'DQ':
+            elif 'DQ' in ext.name:
                 self._set_data(
                     ext.name,
                     np.bitwise_or.reduce(self._get_data(ext.name).astype(np.uint32), axis=dim),
@@ -1494,8 +1546,8 @@ class JFits:
     @staticmethod
     def find_files(
         folder:str = None,
-        target_name:str | None = None,
-        filter_name:str | None = None,
+        target:str | None = None,
+        filter:str | None = None,
         pid:int | None = None,
         observation_number:int | None = None,
         subarray:str | None = None,
@@ -1511,9 +1563,9 @@ class JFits:
         ----------
         folder: str
             The folder in which to search for the files. Defaults to `os.environ["MIRIX_RDI"]`.
-        target_name: str | None
+        target: str | None
             The name of the target to match. If None, matches all targets.
-        filter_name: str | None
+        filter: str | None
             The name of the filter to match. If None, matches all filters.
         pid: int | None
             The pipeline ID to match. If None, matches all pipeline IDs.
@@ -1528,8 +1580,9 @@ class JFits:
         """
         if folder is None:
             folder = os.environ["MIRIX_RDI"]
+        if not os.path.exists(folder):
+            return []
 
-        assert os.path.isdir(folder), f"Folder {folder} does not exist."
         # 1. List all files in the folder and subfolders
         if include_subfolders:
             from pathlib import Path
@@ -1542,9 +1595,9 @@ class JFits:
             jf = JFits(filepath, memmap=True) # don't open data, keep it fast
             if pid is not None and jf.pid != pid:
                 continue
-            if target_name is not None and target_name.lower().replace(" ", "").replace("_","").replace("-","").strip() != jf.target.lower().replace(" ", "").replace("_","").replace("-","").strip():
+            if target is not None and target.lower().replace(" ", "").replace("_","").replace("-","").strip() != jf.target.lower().replace(" ", "").replace("_","").replace("-","").strip():
                 continue
-            if filter_name is not None and jf.filter.lower() != filter_name.lower():
+            if filter is not None and jf.filter.lower() != filter.lower():
                 continue
             if observation_number is not None and jf.observation_number != observation_number:
                 continue
@@ -1558,61 +1611,9 @@ class JFits:
                 continue
             matching_files.append(filepath)
             
+        return matching_files  
             
-            
        
-       
-       
-        # 2. Filter files that match the criteria
-        shallow_matching_files = []
-        # first we simply check "in" for some of the parameters
-        for filepath in all_files:
-            filename = os.path.basename(filepath)
-            if pid is not None and f"pid-{pid}" not in filename:
-                continue
-            if filter_name is not None and f"filter-{filter_name.lower()}" not in filename:
-                continue
-            if observation_number is not None and f"obs-{observation_number}" not in filename:
-                continue
-            if subarray is not None and f"sub-{subarray.lower()}" not in filename:
-                continue
-            if date is not None and f"date-{date}" not in filename:
-                continue
-            if not os.path.basename(filename).startswith("jw"):
-                continue
-            if type is not None and not filename.endswith(f"{type.lower()}.fits"):
-                continue
-            shallow_matching_files.append(filepath)
-        # 3. Do a second, more precise filtering
-        matching_files = []
-        for filepath in shallow_matching_files:
-            filename = os.path.basename(filepath)
-            if not filename.endswith(".fits"):
-                continue
-            try:
-                info = JFits.get_info_from_filename(filename)
-                if target_name is not None and not oplanet.is_star_alias(info["target"].upper(), target_name.upper()):
-                    continue
-                if filter_name is not None and info["filter"].lower() != filter_name.lower():
-                    continue
-                if pid is not None and info["pid"] != pid:
-                    continue
-                if observation_number is not None and info["obs_number"] != observation_number:
-                    continue
-                if subarray is not None and info["subarray"].lower() != subarray.lower():
-                    continue
-                if date is not None and info["date"] != date:
-                    continue
-                if type is not None and info["type"] != type:
-                    continue
-                matching_files.append(filepath)
-            except Exception as e:
-                if all(param is None for param in [target_name, filter_name, pid, observation_number, subarray, date]):
-                    matching_files.append(filepath)
-                else:
-                    continue # skip files that do not match the nice filename format
-        return matching_files
-    
 
 
     # ----------- #

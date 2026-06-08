@@ -395,7 +395,14 @@ class RGrid:
         # 1. Handle parameters
         assert isinstance(image, np.ndarray), "Image must be a numpy array"
         assert image.ndim == 2, "Image must be a 2D array"
-        assert image.shape == self.shape, f"Image shape {image.shape} does not match grid shape {self.shape}"
+        #assert image.shape == self.shape, f"Image shape {image.shape} does not match grid shape {self.shape}"
+        if self.shape != image.shape:
+            from .fft_utils import crop_to
+            # crop self to image shape, or crop image to self shape
+            min_shape = (min(self.shape[0], image.shape[0]), min(self.shape[1], image.shape[1]))
+            image = crop_to(image, min_shape)
+            self = self.cropped_to(min_shape)
+            
         Z = image
 
         # if qmin is set but not qmax, assume symmetric quantiles

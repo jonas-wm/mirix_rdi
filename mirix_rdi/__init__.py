@@ -1,4 +1,4 @@
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 # 1. Background utils
 from .bkgobj_utils import extend_mask, find_sources, fill_areas_with_rotations, get_perimeter

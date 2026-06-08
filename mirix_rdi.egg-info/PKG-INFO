@@ -60,7 +60,7 @@ The default install includes the core scientific stack and the package's interna
 For the full feature set, install the optional extras:
 
 ```bash
-pip install .[full]
+pip install -e .[full]
 ```
 
 The `full` extra is **strongly recommended**. It adds the optional dependencies used for JWST pipeline processing, PSF generation, background handling, archive queries, and PCA tuning.
