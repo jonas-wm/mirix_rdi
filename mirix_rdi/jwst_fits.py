@@ -71,7 +71,7 @@ class JFits:
         """
         new_obj = copy.copy(self) # shallow copy
         new_obj.hdul = copy.deepcopy(self.hdul) # deep copy of the hdul
-        new_obj.miri_coronagraph_centers = copy.deepcopy(self.miri_coronagraph_centers)
+        new_obj.miri_coronagraph_centers = copy.deepcopy(self.miri_coronagraph_centers) # avoid in place modification
         return new_obj
     
     def _get_data(self, ext:str) -> np.ndarray:
@@ -287,6 +287,8 @@ class JFits:
         """
         Returns the number of dimensions of the data in the specified extension. Returns 0 if the extension is not present.
         """
+        if not self._memmap:
+            return self.hdul[ext].data.ndim
         if not ext in self.hdul:
             return 0
         return self.hdul[ext].header["NAXIS"]
@@ -295,6 +297,8 @@ class JFits:
         """
         Returns the shape of the data in the specified extension. Returns an empty tuple if the extension is not present.
         """
+        if not self._memmap:
+            return self.hdul[ext].data.shape
         if not ext in self.hdul:
             return ()
         ndim = self.get_ext_ndim(ext)
@@ -678,6 +682,17 @@ class JFits:
         self.apply(convert_Mjysr_to_jypxl, on_extensions=['SCI', 'ERR', 'VAR_POISSON', 'VAR_RNOISE', 'VAR_FLAT'])
         self.apply(convert_Mjysr_to_jypxl, on_extensions=['VAR_POISSON', 'VAR_RNOISE', 'VAR_FLAT']) # all are var -> need to apply a second time
         self.hdul[1].header['BUNIT'] = 'Jy/pixel'
+        
+    def remove_negative(self):
+        """
+        Any point in the data extension `SCI` with a negative value is 
+        set to NaN.
+        """
+        negative_values_mask = self.data < 0
+        self.apply(
+            lambda x: np.where(negative_values_mask, np.nan, x),
+            on_extensions=['SCI', 'ERR', 'VAR_POISSON', 'VAR_RNOISE', 'VAR_FLAT']
+        )
     
     @check_imports("jwst")
     def remove_flagged_pixels(
@@ -1553,7 +1568,8 @@ class JFits:
         subarray:str | None = None,
         date:str | None = None,
         type:Literal["uncal", "rate", "cal", "rateints", "calints", "grp", "ramp"] | None = None,
-        include_subfolders:bool = True
+        include_subfolders:bool = True,
+        reject_substrings:list[str] = ["background", "bkg", "offset"]
     ) -> list[str]:
         """
         In a given folder, find all the JWST fits files that match the given criteria,
@@ -1575,8 +1591,12 @@ class JFits:
             The subarray to match. If None, matches all subarrays.
         date: str | None
             The date to match. If None, matches all dates.
-        type: Literal["uncal", "rate", "cal", "rateints", "calints", "grp", "ramp"] | None
+        type: Literal["uncal", "rate", "cal", "rateints", "calints", "ramp"] | None
             The type of the file to match. If None, matches all types.
+        reject_substrings: list[str]
+            A list of substrings to reject matching files if present in the target name. Used by default
+            to reject any background observation.
+
         """
         if folder is None:
             folder = os.environ["MIRIX_RDI"]
@@ -1595,7 +1615,9 @@ class JFits:
             jf = JFits(filepath, memmap=True) # don't open data, keep it fast
             if pid is not None and jf.pid != pid:
                 continue
-            if target is not None and target.lower().replace(" ", "").replace("_","").replace("-","").strip() != jf.target.lower().replace(" ", "").replace("_","").replace("-","").strip():
+            if target is not None and target.lower().replace(" ", "").replace("_","").replace("-","").strip() not in jf.target.lower().replace(" ", "").replace("_","").replace("-","").strip():
+                continue
+            if reject_substrings is not None and any(substring in jf.target.lower() for substring in reject_substrings):
                 continue
             if filter is not None and jf.filter.lower() != filter.lower():
                 continue

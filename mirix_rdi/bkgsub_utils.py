@@ -120,7 +120,7 @@ def remove_detector_artifacts(residuals:np.ndarray) -> np.ndarray:
     residuals = remove_background_2dquantiles(residuals, quantile=0.5)
     residuals = remove_background(residuals) #probably not necessary
     
-    return residuals - residuals
+    return residuals
 
 
 def apply_parity_flat(image2d:np.ndarray) -> np.ndarray:
