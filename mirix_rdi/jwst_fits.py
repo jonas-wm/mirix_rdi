@@ -1557,7 +1557,7 @@ class JFits:
         info["target"] = info["target"].upper().replace("OFFSET", "").replace("BACKGROUND","").replace("BKG","").strip()
         return info
     
-    @check_paths("MIRIX_RDI", check_existence=False)
+    #@check_paths("MIRIX_RDI", check_existence=False)
     @staticmethod
     def find_files(
         folder:str = None,
@@ -1578,7 +1578,7 @@ class JFits:
         Parameters
         ----------
         folder: str
-            The folder in which to search for the files. Defaults to `os.environ["MIRIX_RDI"]`.
+            The folder in which to search for the files. Defaults to `os.environ.get("MIRIX_RDI", os.path.expanduser("~/.mirix/rdi_data"))`.
         target: str | None
             The name of the target to match. If None, matches all targets.
         filter: str | None
@@ -1599,7 +1599,8 @@ class JFits:
 
         """
         if folder is None:
-            folder = os.environ["MIRIX_RDI"]
+            mirix_folder = os.environ.get("MIRIX", os.path.expanduser("~/.mirix"))
+            folder = os.environ.get("MIRIX_RDI", os.path.join(mirix_folder, "rdi_data"))
         if not os.path.exists(folder):
             return []
 
@@ -1703,164 +1704,3 @@ class JFits:
             plt.show()
 
     
-
-
-
-if __name__ == "__main__":
-    Message.go_root()
-    import os
-    import re
-    from pathlib import Path
-    
-    # -------------------- #
-    # !-- Test on Cals --! #
-    # -------------------- #
-
-    Message.title("Testing CAL", "!")    
-    root = Path("mirix_rdi/data")
-
-    # 1. Find files
-    cal_files = []
-    for path in root.rglob("*cal.fits"):
-        if path.is_file():
-            cal_files.append(path)
-    Message("Identified CAL files:").list(
-        [os.path.basename(f) for f in cal_files]
-    )
-
-    # 2. Open files and display the first one
-    jfits_files = [JFits(str(path)) for path in cal_files]
-    with Message("First file"):
-        jfits_files[0].info()
-
-    # 3. Test add / mul / and so on
-    jf1 = jfits_files[0]
-    jf2 = jfits_files[1]
-    jf_sum = jf1 + jf2
-    jf_scaled = jf1 * 2
-    jf_min = JFits.min([jf1, jf2])
-    jf_mean = JFits.mean([jf1, jf2])
-    jf_median = JFits.median([jf1, jf2])
-
-    # 4. Test concatenate_segments
-    # check one error level
-    err_init = np.nanmedian(jf1.error)
-    jf_merged = JFits.concatenate_segments(jfits_files, collapse_if_2d=True)
-    jf_merged.info()
-    jf_merged.display()
-    cal_err_final = np.nanmedian(jf_merged.error)
-    expected_err_final = err_init / np.sqrt(len(jfits_files))
-    with Message("Concatenation output:"):
-        Message(f"Check of the error reduction after collapsing").list({
-            "Initial error (median)": err_init,
-            "Final error (median)": cal_err_final,
-            "Expected final error (median)": expected_err_final
-        })
-
-
-    # -------------------- #
-    # !-- Test on RATE --! #
-    # -------------------- #
-
-    Message.title("Testing RATE", "!")
-    root = Path("mirix_rdi/data")
-
-    # 1. Find files
-    rate_files = []
-    for path in root.rglob("*rate.fits"):
-        if path.is_file():
-            rate_files.append(path)
-    Message("Identified RATE files:").list(
-        [os.path.basename(f) for f in rate_files]
-    )
-
-    # 2. Open files and display the first one
-    jfits_files = [JFits(str(path)) for path in rate_files]
-    with Message("First file"):
-        jfits_files[0].info()
-    
-    # 3. Test add / mul / and so on
-    jf1 = jfits_files[0]
-    jf2 = jfits_files[1]
-    jf_sum = jf1 + jf2
-    jf_scaled = jf1 * 2
-    jf_min = JFits.min([jf1, jf2])
-    jf_mean = JFits.mean([jf1, jf2])
-    jf_median = JFits.median([jf1, jf2])   
-
-    # 4. Test concatenate_segments
-    # check one error level
-    err_init = np.nanmedian(jf1.error)
-    jf_merged = JFits.concatenate_segments(jfits_files, collapse_if_2d=True)
-    jf_merged.info()
-    jf_merged.display()
-    rate_err_final = np.nanmedian(jf_merged.error)
-    expected_err_final = err_init / np.sqrt(len(jfits_files))
-    with Message("Concatenation output:"):
-        Message(f"Check of the error reduction after collapsing").list({
-            "Initial error (median)": err_init,
-            "Final error (median)": rate_err_final,
-            "Expected final error (median)": expected_err_final
-        })
-    
-
-
-    # ----------------------- #
-    # !-- Test on CALINTS --! #
-    # ----------------------- #
-
-    Message.title("Testing CALINTS", "!")
-    root = Path("mirix_rdi/data")   
-
-    # 1. Find files
-    calints_files = []
-    for path in root.rglob("*calints.fits"):
-        if path.is_file():
-            calints_files.append(path)
-    Message("Identified CALINTS files:").list(
-        [os.path.basename(f) for f in calints_files]
-    )
-
-    # 2. Open files and display the first one
-    jfits_files = [JFits(str(path)) for path in calints_files]
-    with Message("First file"):
-        jfits_files[0].info()
-
-    # 3. Test concatenate_segments
-    jf_concat = JFits.concatenate_segments(jfits_files)
-    jf_concat.info()
-    jf_concat.display()
-    
-    # 4. Test collapsing
-    jf_collapsed = jf_concat.collapsed()
-    jf_collapsed.info()
-    jf_collapsed.display()
-
-    Message("Check collapsing returns same as CAL").list({
-        "Collapsed CALINTS error": np.nanmedian(jf_collapsed.error),
-        "CAL error": cal_err_final
-    })
-    
-
-
-    # ------------------------ #
-    # !-- Test on RATEINTS --! #
-    # ------------------------ #
-
-    Message.title("Testing RATEINTS", "!")
-    root = Path("mirix_rdi/data")
-
-    # 1. Find files
-    rateints_files = []
-    for path in root.rglob("*rateints.fits"):
-        if path.is_file():
-            rateints_files.append(path)
-    Message("Identified RATEINTS files:").list(
-        [os.path.basename(f) for f in rateints_files]
-    )
-
-    # 2. Open files and display the first one
-    jfits_files = [JFits(str(path)) for path in rateints_files]
-    with Message("First file"):
-        jfits_files[0].info()
-
