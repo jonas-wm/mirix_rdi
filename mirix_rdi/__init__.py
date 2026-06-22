@@ -40,4 +40,4 @@ from .snr_utils import get_gaussian_kernel, get_aperture_kernel
 from .snr_utils import get_localstd_map
 
 # 10. Grid
-from .rgrid import RGrid
+from .rgrid import RGrid, plot_image2d

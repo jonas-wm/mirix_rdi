@@ -2,6 +2,7 @@
 
 import numpy as np
 from typing import Literal
+
 from .conversion_utils import arcsec2rad, rad2arcsec
 import matplotlib.pyplot as plt
 from oakley import *
@@ -12,6 +13,12 @@ from matplotlib.animation import FuncAnimation
 from astropy.wcs import WCS
 from astropy.coordinates import SkyCoord
 import astropy.units as u
+
+
+
+# ------------------ #
+# !-- Grid utils --! #
+# ------------------ #
 
 class RGrid:
     """
@@ -676,3 +683,67 @@ class RGrid:
             plt.close()
         
         
+
+
+# ------------------ #
+# !-- Plot utils --! #
+# ------------------ #
+
+def plot_image2d(
+    image:np.ndarray,
+    qmin:float = 0.001,
+    qmax:float = None,
+    vmin:float = None,
+    vmax:float = None,
+    log_scale:bool = None,
+    colorbar_label:str = 'Flux [Jy/pixel]',
+    colormap:Literal['viridis', 'plasma', 'inferno', 'magma', 'cividis', 'bwr', 'hsv'] = 'cividis',
+    colorbar_shrink:float = 1.0,
+    symmetric_colorbar:bool = False
+):
+    """
+    Plots on the current ax the value of the input array
+    as a colormesh.
+
+    Parameters
+    ----------
+    image: np.ndarray 
+        The image to plot. 2D array of shape (Ny, Nx), real.
+    qmin: float, optional
+        Minimum quantile to use for setting the colorbar range. Only used if vmin is not set. If qmax is not set, it will be set to 1 - qmin.
+        Defaults to 0.001.
+    qmax: float, optional
+        Maximum quantile to use for setting the colorbar range. Only used if vmax is not set. If qmin is not set, it will be set to 1 - qmax.
+        Defaults to None.
+    vmin: float, optional
+        Minimum value to use for the colorbar. If not set, it will be set based on the qmin quantile.
+        Defaults to None.
+    vmax: float, optional
+        Maximum value to use for the colorbar. If not set, it will be set based on the qmax quantile.
+        Defaults to None.
+    log_scale: bool, optional
+        Whether to use a logarithmic scale for the colorbar. If not set, it will be set to True if the ratio between vmax and vmin is greater than 1e3,
+        and False otherwise.
+        Defaults to None.
+    colorbar_label: str, optional
+        Label to use for the colorbar. If not set, no colorbar will be displayed.
+        Defaults to None.
+    colormap: str, optional
+        Colormap to use for the plot. Defaults to 'cividis'. Use 'hsv' for phase maps. Use 'bwr' for difference maps.
+    colorbar_shrink: float, optional
+        Shrink factor for the colorbar. Defaults to 1.0 (no shrink).
+    """
+    
+    rgrid = RGrid.from_image(image)
+    rgrid.plot(
+        image=image,
+        qmin=qmin,
+        qmax=qmax,
+        vmin=vmin,
+        vmax=vmax,
+        log_scale=log_scale,
+        colorbar_label=colorbar_label,
+        colormap=colormap,
+        colorbar_shrink=colorbar_shrink,
+        symmetric_colorbar=symmetric_colorbar
+    )
