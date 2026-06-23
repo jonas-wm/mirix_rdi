@@ -49,14 +49,32 @@ def measure_flux(image_array2d:np.ndarray, filter:str, center:bool = True) -> fl
 # !-- Flux Map --! #
 # ---------------- #
 
-def get_flux(image_array2d: np.ndarray, filter:str, subpixel_n:int = 1) -> tuple[np.ndarray, np.ndarray]:
+def get_flux(image_array2d: np.ndarray, filter:str, subpixel_n:int = 11, correct_for_aperture:bool = True) -> tuple[np.ndarray, np.ndarray]:
     """
     Measures the flux at every pixel in the image, by convolving with a PSF, basically 
     doing a weighted average of the flux in the image, at each pixel position.
+
+    Parameters
+    ----------
+    image_array2d : np.ndarray
+        Residuals.
+    filter : str
+        Filter name.
+    subpixel_n : int, optional
+        Number of subpixel shifts to consider for each pixel. Must be odd. Default is 11 (0.1 pixel accuracy).
+    correct_for_aperture : bool, optional
+        Whether to correct for the aperture throughput. Default is True. If set to False,
+        this function will basically return `convolve(residuals, kernel)`, which doesn't correspond
+        to flux. Setting it to True is only correct if you otherwise correct for aperture throughput.
     """
     # 1. Get the PSF
     psf = get_psf(filter, fov_pixels=183, _remove_coronographic_mask=True)
-   
+    psf /= psf.sum() # no choice but to do this due to how stpsf handles throughput when generating PSFs
+
+    # 2. Get the kernel
+    kernel = psf if not correct_for_aperture else get_corrected_kernel(psf, filter)
+    kernel = kernel[::-1, ::-1] # shift it right away so that future convolutions are actually cross-correlations
+
     # 2. Define subpixel shifts
     assert subpixel_n > 0, "subpixel_n must be > 0"
     assert subpixel_n % 2 == 1, "subpixel_n must be odd, otherwise 'no shift' is not included in the shifts"
@@ -73,11 +91,8 @@ def get_flux(image_array2d: np.ndarray, filter:str, subpixel_n:int = 1) -> tuple
         from scipy.signal import fftconvolve
         flux_maps = []
         for shift in ProgressBar(subpixel_shifts):
-            shifted_psf = shift_image(psf, shift[0], shift[1], no_subpix=False)
-            shifted_psf = shifted_psf / np.sum(shifted_psf) # normalize
-            shifted_psf = shifted_psf / np.sum(shifted_psf**2) # normalize for flux measurement
-            flux_map = fftconvolve(image_array2d, shifted_psf[::-1, ::-1], mode='same') # convolution flips the kernel, we actually want cross-correlation
-            flux_maps.append(flux_map)
+            shifted_kernel = shift_image(kernel, shift[0], shift[1], no_subpix=False)
+            flux_maps.append(fftconvolve(image_array2d, shifted_kernel, mode='same')) # convolution flips the kernel, we actually want cross-correlation
 
     # 4. Find 'optimal shift' by looking for maximal flux
     flux_maps = np.stack(flux_maps, axis=0) # shape (subpixel_n**2, H, W)
@@ -86,4 +101,20 @@ def get_flux(image_array2d: np.ndarray, filter:str, subpixel_n:int = 1) -> tuple
     optimal_shifts = subpixel_shifts[max_flux_indices] # shape (H, W, 2)
     
     return flux_map, optimal_shifts
+
+
+def get_corrected_kernel(
+    kernel: np.ndarray,
+    filter: str
+) -> np.ndarray:
+    """
+    Returns the kernel corrected for aperture throughput.
+    """
+    assert kernel.ndim == 2, f"Kernel must be 2D. Got {kernel.shape}"
+    assert kernel.shape[0] % 2 == 1 and kernel.shape[1] % 2 == 1, f"Kernel must have odd dimensions. Got {kernel.shape}"
+    psf_size = max(183, kernel.shape[0], kernel.shape[1])
+    psf = get_psf(filter, fov_pixels=psf_size, _remove_coronographic_mask=True)
+    psf = psf / np.sum(psf)
+    psf = crop_to(psf, kernel)
+    return kernel / np.sum(psf * kernel)
 

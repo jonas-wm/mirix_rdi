@@ -383,9 +383,9 @@ def crop_to(image_array2d: np.ndarray, shape:tuple[int]) -> np.ndarray:
         shape = (shape, shape)
     if isinstance(shape, np.ndarray):
         if shape.ndim < 2 and shape.size == 2:
-            shape = tuple(shape.flatten())
+            shape = tuple(shape.flatten()) # provided input is a shape
         else:
-            shape = shape[-2:]
+            shape = shape.shape[-2:]
 
     ny, nx = image_array2d.shape[-2:]
     sy, sx = shape
