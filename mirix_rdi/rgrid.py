@@ -270,7 +270,6 @@ class RGrid:
         else:
             raise ValueError("Invalid input for image_array2d. Must be a 2D array, a tuple of (Ny, Nx), or an integer.")
         return RGrid(Nx, self.dx, Ny, self.dy, unit=self.unit, distance_pc=self.distance_pc)
-
   
 
     def zeros(self) -> np.ndarray:
@@ -470,7 +469,8 @@ class RGrid:
         plt.gca().set_aspect('equal', adjustable='box')
 
 
-    def plot_north_east(self, wcs: WCS):
+    @staticmethod
+    def plot_north_east(wcs: WCS):
         """
         Assumes a plot created with `plot_image2d` and adds north/east arrows to it.
 
@@ -478,9 +478,6 @@ class RGrid:
         ----------
         wcs : WCS
             WCS object corresponding to the image. Create using `WCS(hdul[1].header)`
-        pixel2arcsec : float, optional
-            Pixel scale in arcseconds per pixel, by default 0.11. Necessary to know where 
-            to place the arrows in arcseconds (or in pixel units).
         """
         ax = plt.gca()
 
@@ -747,3 +744,17 @@ def plot_image2d(
         colorbar_shrink=colorbar_shrink,
         symmetric_colorbar=symmetric_colorbar
     )
+
+
+
+def plot_north_east(wcs: WCS):
+    """
+    Assumes a plot created with `plot_image2d` and adds north/east arrows to it.
+
+    Parameters
+    ----------
+    wcs : WCS
+        WCS object corresponding to the image. Create using `WCS(hdul[1].header)`
+    """
+    RGrid.plot_north_east(wcs)
+    
