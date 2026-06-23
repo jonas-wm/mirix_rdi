@@ -25,16 +25,17 @@ from typing import Literal
 rdi_lastfit_params = {
     "brdi": {},
     "mrdi": {},
-    "pca": {}
+    "pca": {},
+    "wrdi": {}
 }
 
-def get_rdi_lastfit_params(rdi_type:Literal['brdi', 'mrdi', 'pca']) -> dict:
+def get_rdi_lastfit_params(rdi_type:Literal['brdi', 'mrdi', 'pca', 'wrdi']) -> dict:
     """
     Last call of RDI fitting saved parameters here. Use this function to retrieve them.
     
     Parameters
     ----------
-    rdi_type : Literal['brdi', 'mrdi', 'pca']
+    rdi_type : Literal['brdi', 'mrdi', 'pca', 'wrdi']
         Type of RDI used.
     
     Returns
@@ -201,6 +202,58 @@ def apply_brdi(
     rdi_lastfit_params["brdi"]["scaling_factor"] = np.sum(science_image[mask] * reference_images[best_reference_index][mask]) / np.sum(reference_images[best_reference_index][mask]**2)
     return best_rdi_image
     
+
+def apply_wrdi(
+    science_image: np.ndarray,
+    reference_images: list[np.ndarray],
+    mask: np.ndarray = None,
+    gamma: float = 1.0,
+    fluxes: list[float] = None,
+):
+    """
+    Applied weighted RDI to a science image given a list of reference images and their corresponding fluxes.
+
+    Parameters
+    ----------
+    science_image : np.ndarray
+        The science image to process.
+    reference_images : list[np.ndarray]
+        List of reference images to use for RDI. Must be backeground subtracted, aligned, but not flux normalized.
+        Their fluxes will be measured and used to weight the references.
+    mask : np.ndarray, optional
+        A boolean mask to define the fitting region for the very last scaling of the weighted reference image. If None, the full image is used.
+    gamma : float, optional
+        The proportionality between the flux and the errors. For instance, a constant noise level would
+        correspond to gamma=0, while a Poisson noise would correspond to gamma=0.5. Default is 1.0, which
+        corresponds to speckle noise. 
+    fluxes : list[float], optional
+        List of fluxes for each reference image. If None, the fluxes will be measured from the images, by simply taking the 
+        maximum value of each image (which is itself proportional to the flux).
+    
+    Returns
+    -------
+    rdi_image : np.ndarray
+        The RDI-processed image. The best fit model can be obtained through `science_image - rdi_image`.
+    """
+    
+    # 1. Measure the fluxes of each PSF
+    if fluxes is None:
+        fluxes = np.array([np.nanmax(img) for img in reference_images])
+    else:
+        assert len(fluxes) == len(reference_images), "Number of fluxes must match number of reference images!"
+        fluxes = np.array(fluxes)
+    
+    # 2. Compute the weights for each reference image
+    weights = fluxes**(1 - 2*gamma)
+    weights /= np.sum(weights)  # normalize weights to sum to 1
+
+    # 3. Compute the weighted reference image
+    weighted_reference = np.sum([w * img for w, img in zip(weights, reference_images)], axis=0)
+
+    # 4. Apply RDI with the weighted reference image
+    rdi_image = apply_rdi(science_image, weighted_reference, mask)
+    return rdi_image
+
 
     
    
