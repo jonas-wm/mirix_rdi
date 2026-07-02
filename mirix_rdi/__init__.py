@@ -30,7 +30,7 @@ from .mast_wrapper import jwst_download, get_steps_dict
 from .psf_utils import get_psf
 
 # 8. RDI utils
-from .rdi_utils import apply_brdi, apply_mrdi, apply_pca
+from .rdi_utils import apply_brdi, apply_mrdi, apply_pca, apply_wrdi
 
 # 9. SNR utils
 from .snr_utils import get_snr
