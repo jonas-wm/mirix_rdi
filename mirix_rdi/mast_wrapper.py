@@ -301,7 +301,7 @@ def jwst_download(
     with Task("Combining segments..."):
         # 1. Get JFits unique observation IDs
         with Task("Reading observation IDs from file headers..."):
-            obs_IDs = [JFits.get_unique_observation_ID(filepath) for filepath in filepaths]
+            obs_IDs = [JFits(filepath, memmap=True).unique_observation_id for filepath in filepaths]
         
         # 2. Group filepaths by observation ID
         obs_ids_2_filepaths = {}
@@ -320,6 +320,8 @@ def jwst_download(
         # 4. Combine the segments for each observation ID
         combined_filepaths = []
         for obs_ID, uid_filepaths in ProgressBar(obs_ids_2_filepaths.items(), size=len(obs_ids_2_filepaths)):
+            Message("Combining segments:").list(uid_filepaths)
+            Message("Corresponding uids:").list([JFits(filepath, memmap=True).unique_observation_id for filepath in uid_filepaths])
             jfits_combined = JFits.concatenate_segments(
                 [JFits(filepath) for filepath in uid_filepaths],
                 int_dim = None if _to in ["cal", "rate"] else 0
@@ -328,6 +330,7 @@ def jwst_download(
                 output_folder,
                 jfits_combined.nice_filename()
             )
+            Message(f"Saving combined file to {out_filepath}...")
             # add the original folders of segments to the header
             jfits_combined.header["ORIGDIR"] = ",".join(set(os.path.dirname(filepath) for filepath in uid_filepaths))
 

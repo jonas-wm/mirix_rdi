@@ -1,5 +1,6 @@
 
 
+from mailbox import Message
 import os
 from oakley import *
 from astropy.io import fits
@@ -288,6 +289,8 @@ class JFits:
         Returns the number of dimensions of the data in the specified extension. Returns 0 if the extension is not present.
         """
         if not self._memmap:
+            if self.hdul[ext].data is None:
+                return 0
             return self.hdul[ext].data.ndim
         if not ext in self.hdul:
             return 0
@@ -497,7 +500,7 @@ class JFits:
     
     @property
     def dither(self) -> bool:
-        return self.dither_pattern != 'NONE'
+        return self.dither_n > 1
     
     @property
     def dither_i(self) -> int:
@@ -556,7 +559,7 @@ class JFits:
         # 2. Get the center of the image in pixels
         center = self.image_center
         # 3. Return the offset in arcseconds
-        return (target_pos - center) * 0.11
+        return (target_pos - center) * self.pixel2arcsec
     
     @property
     def unit(self) -> str:
@@ -613,10 +616,53 @@ class JFits:
             return []
         return self.hdul[0].header["ORIGDIR"].split(",")
     
+    @property
+    def instrument_configuration(self) -> dict:
+        """
+        Returns information about the instrument configuration
+        depending on wether the observation is MIRI or NIRCam.
+        """
+        instrument = self.hdul[0].header['INSTRUME'].strip()
+        filter = self.filter
+        if instrument.lower() == "miri":
+            return {
+                "filter": filter,
+                "coronagraphy": self.is_miri_coronagraphy,
+                "coronagraphic_mask": self.hdul[0].header.get('CORONMSK', 'NONE').strip(),
+                "pixel2arcsec": 0.11
+            }
+        elif instrument.lower() == "nircam":
+            channel = self.hdul[0].header["CHANNEL"].strip()
+            if channel == "SHORT":
+                pixel2arcsec = 0.031        
+            elif channel == "LONG":
+                pixel2arcsec = 0.063
+            else:
+                raise ValueError(f"Unknown NIRCam channel: {channel}")
+            return {
+                "filter": filter,
+                "channel": channel,
+                "pixel2arcsec": pixel2arcsec,
+                "module": self.hdul[0].header.get('MODULE', 'NONE').strip(),
+                "channel" : channel
+            }
+        else:
+            raise ValueError(f"Unknown instrument: {instrument}")
+
+    @property
+    def pixel2arcsec(self) -> float:
+        """
+        Returns the pixel scale in arcseconds/pixel, depending on the instrument and filter.
+        """
+        return self.instrument_configuration["pixel2arcsec"]
+    
 
     # ---------- #
     # !-- ID --! #
     # ---------- #
+
+    @property
+    def exposure_i(self) -> int: return int(self.hdul[0].header['EXPOSURE'])
 
     @property
     def unique_observation_id(self) -> str:
@@ -626,7 +672,7 @@ class JFits:
 
         To get the unique ID from the fits files, use `jfits.unique_observation_id.rsplit('d', 1)[0]`.
         """
-        return self.hdul[0].header['OBS_ID'].strip() + "d" + (str(self.dither_i) if self.dither else '0') + "o" + str(self.observation_number)
+        return self.hdul[0].header['OBS_ID'].strip() + "d" + (str(self.dither_i) if self.dither else '0') + "o" + str(self.observation_number) + self.filter.lower() + f"e" + str(self.exposure_i)
     
     @staticmethod
     def get_unique_observation_ID(filepath:str) -> str:
@@ -679,8 +725,9 @@ class JFits:
         assert "mjy" in self.unit.lower(), f"Data is not in 'MJy/sr', cannot convert to Jy/pixel. Current unit: {self.unit}"
 
         from .conversion_utils import convert_Mjysr_to_jypxl
-        self.apply(convert_Mjysr_to_jypxl, on_extensions=['SCI', 'ERR', 'VAR_POISSON', 'VAR_RNOISE', 'VAR_FLAT'])
-        self.apply(convert_Mjysr_to_jypxl, on_extensions=['VAR_POISSON', 'VAR_RNOISE', 'VAR_FLAT']) # all are var -> need to apply a second time
+        _convert = lambda x: convert_Mjysr_to_jypxl(x, self.pixel2arcsec)
+        self.apply(_convert, on_extensions=['SCI', 'ERR', 'VAR_POISSON', 'VAR_RNOISE', 'VAR_FLAT'])
+        self.apply(_convert, on_extensions=['VAR_POISSON', 'VAR_RNOISE', 'VAR_FLAT']) # all are var -> need to apply a second time
         self.hdul[1].header['BUNIT'] = 'Jy/pixel'
         
     def remove_negative(self):
@@ -1486,6 +1533,29 @@ class JFits:
         noisy_image = image + np.random.poisson(noise)
         
         return noisy_image
+    
+    def shorten_exposure_time(self, factor: float):
+        """
+        Multiplies the exposure time of the observation by a given factor (by adding random noise
+        in the image) and scales the error accordingly.
+        """
+        assert 0 < factor <= 1, "Factor must be between 0 and 1."
+
+        # 1. How much noise should be added to the image?
+        additional_noise = self.error * np.sqrt(1/factor - 1)
+        new_image = self.data + np.random.normal(loc=0, scale=additional_noise)
+
+        # 2. Replace the data and error in the JFits object
+        self.data = new_image
+        self._set_data(
+            'ERR',
+            self.error * np.sqrt(1/factor)
+        )
+        self.hdul[0].header['EFFEXPTM'] = float(self.hdul[0].header['EFFEXPTM']) * factor
+        self.hdul[0].header['EFFINTTM'] = float(self.hdul[0].header['EFFINTTM']) * factor
+        self.hdul[0].header['TGROUP'] = float(self.hdul[0].header['TGROUP']) * factor
+
+
         
         
     
@@ -1682,7 +1752,7 @@ class JFits:
             Shrink factor for the colorbar. Defaults to 1.0 (no shrink).
         """
         assert self.ndim == 2, "Plotting is only available for 2D data."
-        rgrid = RGrid.from_image(self.shape)
+        rgrid = RGrid.from_image(self.shape, pixel2arcsec=self.pixel2arcsec)
         import matplotlib.pyplot as plt
         has_active_plots = bool(plt.get_fignums())
         if not has_active_plots:

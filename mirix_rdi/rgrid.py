@@ -35,6 +35,7 @@ class RGrid:
         dy:float = None,
         unit:Literal['arcsec', 'pixel', 'rad', 'au'] = 'arcsec',
         distance_pc:float = None,
+        pixel2arcsec:float = pixel2arcsec_scale
     ):
         """
         Physical sampling of the image, with coordinates
@@ -61,11 +62,13 @@ class RGrid:
         self.dy = dy if dy is not None else dx
         self.unit = unit
         self.distance_pc = distance_pc
+        self.pixel2arcsec_scale = pixel2arcsec
 
     @staticmethod
     def from_image(
         image_array2d: np.ndarray|tuple|int,
         distance_pc:float = None,
+        pixel2arcsec:float = 0.11
     ):
         """
         Returns an RGrid object with the same shape as the input image, and a pixel scale of 1 in the specified unit.
@@ -92,8 +95,8 @@ class RGrid:
             Nx = Ny = image_array2d
         else:
             raise ValueError("Invalid input for image_array2d. Must be a 2D array, a tuple of (Ny, Nx), or an integer.")
-        dx = 0.11
-        return RGrid(Nx, dx, Ny, dx, unit='arcsec', distance_pc=distance_pc)
+        dx = pixel2arcsec
+        return RGrid(Nx, dx, Ny, dx, unit='arcsec', distance_pc=distance_pc, pixel2arcsec=pixel2arcsec)
 
         
 
@@ -360,7 +363,8 @@ class RGrid:
         colorbar_label:str = None,
         colormap:Literal['viridis', 'plasma', 'inferno', 'magma', 'cividis', 'hsv', 'bwr'] = 'cividis',
         colorbar_shrink:float = 1.0,
-        symmetric_colorbar:bool = False
+        symmetric_colorbar:bool = False,
+        circle_radius:float = None
     ):
         """
         Plots on the current ax the value of the input array
@@ -393,6 +397,8 @@ class RGrid:
             Colormap to use for the plot. Defaults to 'cividis'. Use 'hsv' for phase maps. Use 'bwr' for difference maps.
         colorbar_shrink: float, optional
             Shrink factor for the colorbar. Defaults to 1.0 (no shrink).
+        circle_radius: float, optional
+            If set, draws a circle of the specified radius on the plot and hides the rest of the image.
         """
         if image.ndim > 2:
             # squeeze extra dimensions, if any
@@ -463,6 +469,34 @@ class RGrid:
             )
         if colorbar_label is not None:
             plt.colorbar(label=colorbar_label, shrink=colorbar_shrink)
+        
+        if circle_radius is not None:
+            from matplotlib.patches import Circle
+            ax = plt.gca()
+            # Draw black circle contour
+            circle = Circle(
+                (0, 0),
+                circle_radius,
+                fill=False,
+                edgecolor='black',
+                linewidth=1.5,
+                zorder=10
+            )
+            ax.add_patch(circle)
+
+            # Mask outside circle with white
+            outside = self.rr > circle_radius
+            Z_outside = np.ones_like(Z)
+            Z_outside[~outside] = np.nan  # Set inside to transparent
+            plt.pcolormesh(
+                self.x, self.y, Z_outside, shading='auto',
+                cmap='gray', vmin=0, vmax=1, alpha=1.0, zorder=5
+            )
+            # update xlabels to 1.05 disk radius
+            plt.xlim(-1.05*circle_radius, 1.05*circle_radius)
+            plt.ylim(-1.05*circle_radius, 1.05*circle_radius)
+
+
             
         plt.xlabel(f"x [{self.unit}]")
         plt.ylabel(f"y [{self.unit}]")
