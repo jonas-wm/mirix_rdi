@@ -269,6 +269,7 @@ def apply_pca(
     reference_images:list[np.ndarray],
     pca_masks:list[np.ndarray] = None,
     sharpness:float = 0,
+    n_components:int = None
 ):
     """
     Applies PCA-based RDI to a science image given a list of reference images.
@@ -283,6 +284,8 @@ def apply_pca(
         One PCA subtraction will be performed per mask in this list. The masks should not intersect and their union should cover the full image.
     sharpness : float, optional
         An opimal k is found by the algorithm. If sharpness is 0, the optimal k will be used. Else, K = optimal_k * (1-sharpness) + len(S) * sharpness where S is the singular values array.
+    n_components : int, optional
+        If provided, this number of components will be used for all masks, overriding the optimal k found by the algorithm.
     """
     
     # ----------------- #
@@ -335,6 +338,9 @@ def apply_pca(
             if k is None:
                 k = min(1, len(S) // 10) # Fallback to 10% of components if knee not found
             k = np.round(k * (1 - sharpness) + len(S) * sharpness).astype(int)
+            if n_components is not None:
+                k = n_components
+                assert k <= len(S), f"n_components must be less than or equal to the number of reference images ({len(S)})! Got {k}."
             rdi_lastfit_params["pca"]["n_components"].append(k)
             
             # 4. Project science image onto PCA basis
