@@ -383,24 +383,26 @@ def get_snr_correction(
     and detection limits are proportional to this noise level.
     """
     # 1. Define the SNR histogram
-    snr_bins = np.linspace(-3, 3, 61)
+    snr_bounds = [-3, 3]
+    snr_bins = np.linspace(-6, 6, 121)
     snr_centers = 0.5 * (snr_bins[:-1] + snr_bins[1:])
     snr_hist, _ = np.histogram(snr_map.flatten(), bins=snr_bins, density=True)
-    
+    mask = (snr_centers >= snr_bounds[0]) & (snr_centers <= snr_bounds[1])
+
     # 2. Define the target gaussian
     gaussian_target = 1 / (np.sqrt(2 * np.pi)) * np.exp(-0.5 * snr_centers**2)
 
     # 3. Define the loss to minimize
     def loss(params):
         scale, offset = params
-        snr_hist_corrected = 1 / scale * np.interp(snr_centers, snr_centers * scale + offset, snr_hist, left=0, right=0)
-        return np.sum((snr_hist_corrected - gaussian_target)**2)
+        snr_hist_corrected = scale * np.interp(snr_centers * scale - offset, snr_centers, snr_hist, left=0, right=0)
+        return np.sum((snr_hist_corrected - gaussian_target)[mask]**2)
     
     # 4. Optimize the loss
     from scipy.optimize import minimize
     res = minimize(loss, x0=[1.0, 0.0], bounds=[(0.1, 10), (-3, 3)])
     scale_opt, offset_opt = res.x
-    return 1/scale_opt, offset_opt
+    return scale_opt, offset_opt
 
 def get_corrected_snr(
     snr_map: np.ndarray
