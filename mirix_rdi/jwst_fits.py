@@ -1387,6 +1387,11 @@ class JFits:
         """
         Check wether the target name matches the given name.
         """
+        if name.lower().replace("-", "").replace(" ", "") in [
+            self._target.lower().replace("-", "").replace(" ", ""),
+            self.target.lower().replace("-", "").replace(" ", "")
+        ]:
+            return True
         return oplanet.is_star_alias(self._target, name)
     
     def stpsf(self) -> np.ndarray:

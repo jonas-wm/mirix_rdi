@@ -364,7 +364,8 @@ class RGrid:
         colormap:Literal['viridis', 'plasma', 'inferno', 'magma', 'cividis', 'hsv', 'bwr'] = 'cividis',
         colorbar_shrink:float = 1.0,
         symmetric_colorbar:bool = False,
-        circle_radius:float = None
+        circle_inner:float = None,
+        circle_outer:float = None,
     ):
         """
         Plots on the current ax the value of the input array
@@ -397,8 +398,12 @@ class RGrid:
             Colormap to use for the plot. Defaults to 'cividis'. Use 'hsv' for phase maps. Use 'bwr' for difference maps.
         colorbar_shrink: float, optional
             Shrink factor for the colorbar. Defaults to 1.0 (no shrink).
-        circle_radius: float, optional
+        circle_outer: float, optional
             If set, draws a circle of the specified radius on the plot and hides the rest of the image.
+            In the same units as the grid.
+        circle_inner: float, optional
+            If set, draws a circle of the specified radius on the plot and hides the rest of the image.
+            In the same units as the grid.
         """
         if image.ndim > 2:
             # squeeze extra dimensions, if any
@@ -414,8 +419,12 @@ class RGrid:
             min_shape = (min(self.shape[0], image.shape[0]), min(self.shape[1], image.shape[1]))
             image = crop_to(image, min_shape)
             self = self.cropped_to(min_shape)
-            
+
         Z = image
+        # hide values outside for bounds definitions
+        if circle_outer is not None or circle_inner is not None:
+            mask = self.mask(r_min=circle_inner, r_max=circle_outer)
+            Z = np.where(mask, image, np.nan)
 
         # if qmin is set but not qmax, assume symmetric quantiles
         if qmin is not None and qmax is None:
@@ -455,48 +464,52 @@ class RGrid:
                 vmax = np.nanquantile(Z_pos, qmax) if (vmax is None or vmax <=0) else np.abs(vmax)
                 vmin, vmax = min(vmin, vmax), max(vmin, vmax)  # ensure vmin < vmax
         
-
+        Z = image
         # 2. Create the plot
         if log_scale:
-            plt.pcolormesh(
+            mesh = plt.pcolormesh(
                 self.x, self.y, Z, shading='auto',
                 cmap=colormap, norm=LogNorm(vmin=vmin, vmax=vmax)
             )
         else:
-            plt.pcolormesh(
+            mesh = plt.pcolormesh(
                 self.x, self.y, Z, shading='auto',
                 cmap=colormap, vmin=vmin, vmax=vmax
             )
         if colorbar_label is not None:
             plt.colorbar(label=colorbar_label, shrink=colorbar_shrink)
         
-        if circle_radius is not None:
-            from matplotlib.patches import Circle
+        from matplotlib.patches import Circle
+        if circle_outer is not None:
             ax = plt.gca()
             # Draw black circle contour
             circle = Circle(
                 (0, 0),
-                circle_radius,
+                circle_outer,
                 fill=False,
                 edgecolor='black',
                 linewidth=1.5,
                 zorder=10
             )
             ax.add_patch(circle)
+            mesh.set_clip_path(circle)
 
-            # Mask outside circle with white
-            outside = self.rr > circle_radius
-            Z_outside = np.ones_like(Z)
-            Z_outside[~outside] = np.nan  # Set inside to transparent
-            plt.pcolormesh(
-                self.x, self.y, Z_outside, shading='auto',
-                cmap='gray', vmin=0, vmax=1, alpha=1.0, zorder=5
+            outer_circle = 1.11 * circle_outer
+            ax.set_xlim(-outer_circle, outer_circle)
+            ax.set_ylim(-outer_circle, outer_circle)
+        if circle_inner is not None:
+            ax = plt.gca()
+            # Draw black circle contour
+            circle = Circle(
+                (0, 0),
+                circle_inner,
+                fill=True,
+                facecolor='white',
+                edgecolor='black',
+                linewidth=1.5,
+                zorder=10
             )
-            # update xlabels to 1.05 disk radius
-            plt.xlim(-1.05*circle_radius, 1.05*circle_radius)
-            plt.ylim(-1.05*circle_radius, 1.05*circle_radius)
-
-
+            ax.add_patch(circle)   
             
         plt.xlabel(f"x [{self.unit}]")
         plt.ylabel(f"y [{self.unit}]")
@@ -730,7 +743,11 @@ def plot_image2d(
     colorbar_label:str = 'Flux [Jy/pixel]',
     colormap:Literal['viridis', 'plasma', 'inferno', 'magma', 'cividis', 'bwr', 'hsv'] = 'cividis',
     colorbar_shrink:float = 1.0,
-    symmetric_colorbar:bool = False
+    symmetric_colorbar:bool = False,
+    circle_inner:float = None,
+    circle_outer:float = None,
+    pixel2arcsec: float = 0.11,
+    distance_pc: float = None
 ):
     """
     Plots on the current ax the value of the input array
@@ -763,9 +780,25 @@ def plot_image2d(
         Colormap to use for the plot. Defaults to 'cividis'. Use 'hsv' for phase maps. Use 'bwr' for difference maps.
     colorbar_shrink: float, optional
         Shrink factor for the colorbar. Defaults to 1.0 (no shrink).
+    symmetric_colorbar: bool, optional
+        Whether to use a symmetric colorbar around zero.
+    circle_inner: float, optional
+        If set, draws a circle of the specified inner radius on the plot and hides the rest of the image.
+        In arcseconds.
+    circle_outer: float, optional
+        If set, draws a circle of the specified outer radius on the plot and hides the rest of the image.
+        In arcseconds.
+    pixel2arcsec: float, optional
+        Pixel scale in arcseconds. Defaults to 0.11.
+    distance_pc: float, optional
+        Distance to the object in parsecs. If None, not used, by default None.
+        If provided, the x axis of the plot will be in au instead of arcseconds,
+        and circle radii needs to be provided in AU.
     """
     
-    rgrid = RGrid.from_image(image)
+    rgrid = RGrid.from_image(image, distance_pc=distance_pc, pixel2arcsec=pixel2arcsec)
+    if distance_pc is not None:
+        rgrid = rgrid.to_au()
     rgrid.plot(
         image=image,
         qmin=qmin,
@@ -776,7 +809,9 @@ def plot_image2d(
         colorbar_label=colorbar_label,
         colormap=colormap,
         colorbar_shrink=colorbar_shrink,
-        symmetric_colorbar=symmetric_colorbar
+        symmetric_colorbar=symmetric_colorbar,
+        circle_inner=circle_inner,
+        circle_outer=circle_outer
     )
 
 

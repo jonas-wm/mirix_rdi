@@ -347,6 +347,62 @@ def get_snr(
     snr_map = signal_map / noise_map
     return snr_map
 
+def get_snr_correction(
+    snr_map: np.ndarray
+) -> tuple(float, float):
+    """
+    The computation of the SNR map is biased by the fact that the noise
+    is correlated between adjacent pixels, due to detector effects or
+    the processing of the image (e.g. interpolation after shifts).
+
+    This function corrects the SNR map by fitting for a scaling factor
+    (acting multiplicatively one the SNR map) and an additive offset
+    (to properly recenter the SNR distribution around 0).
+
+    Parameters
+    ----------
+    snr_map : np.ndarray
+        2D array representing the SNR map of the image.
+    
+    Returns
+    -------
+    tuple(float, float)
+        The scaling factor and additive offset for the corrected SNR map.
+        The correct SNR map should be `snr_map_corrected = (snr_map + offset) / scale`.
+
+    Notes
+    -----
+    One should include as many pixels as possible here (do not crop the
+    image too much), in order not to bias the SNR distribution by the
+    presence of sources. What we look for here is correlation in the 
+    detector response and processing, which is present on the whole image.
+
+    Detection limits should also be rescaled by the scaling factor.
+    The scaling factor corresponds to an underestimated noise level,
+    and detection limits are proportional to this noise level.
+    """
+    # 1. Define the SNR histogram
+    snr_bins = np.linspace(-3, 3, 61)
+    snr_centers = 0.5 * (snr_bins[:-1] + snr_bins[1:])
+    snr_hist, _ = np.histogram(snr_map.flatten(), bins=snr_bins, density=True)
+    
+    # 2. Define the target gaussian
+    gaussian_target = 1 / (np.sqrt(2 * np.pi)) * np.exp(-0.5 * snr_centers**2)
+
+    # 3. Define the loss to minimize
+    def loss(params):
+        scale, offset = params
+        snr_hist_corrected = 1 / scale * np.interp(snr_centers, snr_centers * scale + offset, snr_hist, left=0, right=0)
+        return np.sum((snr_hist_corrected - gaussian_target)**2)
+    
+    # 4. Optimize the loss
+    from scipy.optimize import minimize
+    res = minimize(loss, x0=[1.0, 0.0], bounds=[(0.1, 10), (-3, 3)])
+    scale_opt, offset_opt = res.x
+    return scale_opt, offset_opt
+
+
+
 # ------------------------ #
 # !-- Detection Limits --! #
 # ------------------------ #
