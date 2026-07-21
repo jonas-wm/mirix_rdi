@@ -3,7 +3,7 @@ from oakley import *
 import numpy as np
 from .decorators import check_imports, check_paths
 from .fft_utils import shift_image, crop_to
-
+from functools import lru_cache
 
 
 # ---------------------- #
@@ -12,6 +12,7 @@ from .fft_utils import shift_image, crop_to
 
 @check_imports("stpsf")
 @check_paths("STPSF_PATH")
+@lru_cache(maxsize=128)
 def get_psf(
     filter:str,
     x_offset_arcsec:float = 0, y_offset_arcsec:float = 0,

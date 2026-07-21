@@ -347,9 +347,10 @@ def get_snr(
     snr_map = signal_map / noise_map
     return snr_map
 
+
 def get_snr_correction(
     snr_map: np.ndarray
-) -> tuple(float, float):
+) -> tuple[float, float]:
     """
     The computation of the SNR map is biased by the fact that the noise
     is correlated between adjacent pixels, due to detector effects or
@@ -399,7 +400,17 @@ def get_snr_correction(
     from scipy.optimize import minimize
     res = minimize(loss, x0=[1.0, 0.0], bounds=[(0.1, 10), (-3, 3)])
     scale_opt, offset_opt = res.x
-    return scale_opt, offset_opt
+    return 1/scale_opt, offset_opt
+
+def get_corrected_snr(
+    snr_map: np.ndarray
+) -> np.ndarray:
+    """
+    Correct the SNR map for correlated noise, using the `get_snr_correction` function.
+    """
+    scale, offset = get_snr_correction(snr_map)
+    snr_map_corrected = (snr_map + offset) / scale
+    return snr_map_corrected
 
 
 
