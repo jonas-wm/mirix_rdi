@@ -494,7 +494,7 @@ class RGrid:
             ax.add_patch(circle)
             mesh.set_clip_path(circle)
 
-            outer_circle = 1.11 * circle_outer
+            outer_circle = 1.22 * circle_outer
             ax.set_xlim(-outer_circle, outer_circle)
             ax.set_ylim(-outer_circle, outer_circle)
         if circle_inner is not None:
@@ -517,14 +517,26 @@ class RGrid:
 
 
     @staticmethod
-    def plot_north_east(wcs: WCS):
+    def plot_north_east(
+        wcs: WCS,
+        color="black",
+        relative_arrow_size:float = 0.1,
+        relative_text_margin:float = 0.15
+    ):
         """
         Assumes a plot created with `plot_image2d` and adds north/east arrows to it.
 
         Parameters
         ----------
         wcs : WCS
-            WCS object corresponding to the image. Create using `WCS(hdul[1].header)`
+            WCS object corresponding to the image. Create using `WCS(hdul[1].header)`.
+        color : str, optional
+            Color of the arrows and text, by default "black".
+        relative_arrow_size : float, optional
+            Size of the arrows relative to the minimum axis size, by default 0.1.
+        relative_text_margin : float, optional
+            Margin from the tip of the arrows to place the text, by default 0.15.
+
         """
         ax = plt.gca()
 
@@ -550,7 +562,7 @@ class RGrid:
 
         # Normalize and scale
         min_axis = min(np.diff(ax.get_xlim()), np.diff(ax.get_ylim()))[0]
-        L = 0.1 * min_axis
+        L = min_axis * relative_arrow_size
 
         north_vec = north_vec / np.linalg.norm(north_vec) * L
         east_vec  = east_vec  / np.linalg.norm(east_vec)  * L
@@ -558,18 +570,23 @@ class RGrid:
         # Origin (top-left-ish)
         x_min, x_max = ax.get_xlim()
         y_min, y_max = ax.get_ylim()
-        ox = x_min + 0.15 * (x_max - x_min)
-        oy = y_max - 0.15 * (y_max - y_min)
+        relative_margin = (1+relative_text_margin)*relative_arrow_size*1.3 / np.sqrt(2)
+        cx = x_min + relative_margin * (x_max - x_min)
+        cy = y_max - relative_margin * (y_max - y_min)
+        ox = cx - 0.5 * (east_vec[0] + north_vec[0])
+        oy = cy - 0.5 * (east_vec[1] + north_vec[1])
 
         ax.quiver(ox, oy, east_vec[0], east_vec[1],
-                angles='xy', scale_units='xy', scale=1, color='black')
+                angles='xy', scale_units='xy', scale=1, color=color)
         ax.quiver(ox, oy, north_vec[0], north_vec[1],
-                angles='xy', scale_units='xy', scale=1, color='black')
+                angles='xy', scale_units='xy', scale=1, color=color)
+        
+        text_offset = (1 + relative_text_margin)
 
-        ax.text(ox + east_vec[0]*1.15, oy + east_vec[1]*1.15, 'E',
-                ha='center', va='center', fontweight='bold')
-        ax.text(ox + north_vec[0]*1.15, oy + north_vec[1]*1.15, 'N',
-                ha='center', va='center', fontweight='bold')
+        ax.text(ox + east_vec[0]*text_offset, oy + east_vec[1]*text_offset, 'E',
+                ha='center', va='center', fontweight='bold', color=color)
+        ax.text(ox + north_vec[0]*text_offset, oy + north_vec[1]*text_offset, 'N',
+                ha='center', va='center', fontweight='bold', color=color)
 
         
     @staticmethod

@@ -72,11 +72,10 @@ def extend_mask(mask: np.ndarray, n_pixels: int = 1) -> np.ndarray:
 # --------------- #
 
 def find_sources(
-    image_array2d: np.ndarray,
-    filter:str,
+    snr_map: np.ndarray,
     star_mask: np.ndarray = None,
-    nsigma: float = 10.0,
-    circularity_threshold: float = None,
+    det_nsigma: float = 10.0,
+    loc_nsigma: float = 5.0,
     positive_only:bool = False
 ) -> list[np.ndarray]:
     """
@@ -86,17 +85,20 @@ def find_sources(
 
     Parameters
     ----------
-    image_array2d : np.ndarray
-        Residuals
-    filter : str
-        Filter name. Used in SNR computation to generate a synthetic PSF.
+    snr_map : np.ndarray
+        Array containing the signal-to-noise ratio values.
+        Use `get_snr` to compute the SNR map from an image and a filter.
     star_mask : np.ndarray, optional
         Radial mask, to exclude the region close to the star.
-    nsigma : float, optional
-        SNR treshold to
-        consider as a source, by default 10.0.
-    circularity_threshold : float, optional
-        Minimum circularity to consider a source as valid, by default None (no threshold).
+    det_nsigma : float, optional
+        SNR treshold to detect as a source, by default 10.0.
+    loc_nsigma : float, optional
+        For each source, the algorithm takes all neighbour 
+        pixels with SNR above this treshold to define the source 
+        region.
+    positive_only : bool, optional
+        If True, only consider positive SNR values as sources, by
+        default False.
     
     Returns
     -------
@@ -105,19 +107,18 @@ def find_sources(
     """
 
     # 1. Compute SNR
-    snr_map = get_snr(
-        image_array2d=image_array2d,
-        psf_or_filter=filter
-    )
+    #snr_map = get_snr(
+    #    image_array2d=image_array2d,
+    #    psf_or_filter=filter
+    #)
 
     # 2. Regions with SNR above the treshold
-    source_mask = np.abs(snr_map) > nsigma if not positive_only else snr_map > nsigma
+    source_mask = np.abs(snr_map) > det_nsigma if not positive_only else snr_map > det_nsigma
     
     # 3. Identify individual sources
     labeled_sources, n_sources = label(source_mask)
     source_masks = [
         (labeled_sources == i) for i in range(1, n_sources + 1)
-        if np.sum(labeled_sources == i) >= 5
     ]
     # remove any source that touches the star mask
     if star_mask is not None:
@@ -125,6 +126,16 @@ def find_sources(
             mask for mask in source_masks
             if not np.any(mask & star_mask)
         ]
+    # add neighboring pixels above the localisation treshold
+    source_mask_lower_treshold = np.abs(snr_map) > loc_nsigma if not positive_only else snr_map > loc_nsigma
+    labeled_source_mask_lt, n_sources_lt = label(source_mask_lower_treshold)
+    source_masks_lt = []
+    for i in range(1, n_sources_lt + 1):
+        source_mask_i = (labeled_source_mask_lt == i)
+        # check if this source overlaps with any of the previously found sources
+        if any(np.any(source_mask_i & mask) for mask in source_masks):
+            source_masks_lt.append(source_mask_i)
+    source_masks = source_masks_lt
     
     # remove any source that touches the edge of the image
     source_masks = [
@@ -137,13 +148,12 @@ def find_sources(
         )
     ]
 
-    # remove sources that are not circular enough
-    if circularity_threshold is not None:
-        source_masks = [
-            mask for mask in source_masks
-            if (4 * np.pi * np.sum(mask)) / (get_perimeter(mask).astype(int).sum() ** 2 + 1e-3) > circularity_threshold
-        ]
-
+    # sort by distance to the center of the image
+    center = (np.array(snr_map.shape) - 1) / 2
+    source_masks = sorted(
+        source_masks,
+        key=lambda mask: np.linalg.norm(np.array(np.where(mask)).mean(axis=1) - center)
+    )
     return source_masks
 
 

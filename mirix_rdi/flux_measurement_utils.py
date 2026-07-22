@@ -66,6 +66,13 @@ def get_flux(image_array2d: np.ndarray, filter:str, subpixel_n:int = 11, correct
         Whether to correct for the aperture throughput. Default is True. If set to False,
         this function will basically return `convolve(residuals, kernel)`, which doesn't correspond
         to flux. Setting it to True is only correct if you otherwise correct for aperture throughput.
+    
+    Returns
+    -------
+    flux_map : np.ndarray
+        2D array of flux values, in the same units as the input image.
+    optimal_shifts : np.ndarray
+        3D array of shape (H, W, 2), containing the optimal subpixel shifts for each pixel in the image, in units of pixels. The last dimension contains the (x, y) shifts.
     """
     # 1. Get the PSF
     psf = get_psf(filter, fov_pixels=183, _remove_coronographic_mask=True)

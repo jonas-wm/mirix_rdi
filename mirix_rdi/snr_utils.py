@@ -2,6 +2,7 @@
 
 import numpy as np
 from scipy.signal import fftconvolve
+from scipy.stats import median_abs_deviation
 from .psf_utils import get_psf
 from oakley import *
 from .fft_utils import shift_image, find_star_position
@@ -31,6 +32,14 @@ def _get_kernel(psf_or_filter):
         psf = psf_or_filter
         psf = psf / np.sum(psf)
     return psf
+
+def nanmedstd(arr: np.ndarray, axis=None) -> np.ndarray:
+    """
+    Returns an estimate of the standard deviation robust to outliers.
+    """
+    return median_abs_deviation(
+        arr, axis=axis, nan_policy='omit', scale='normal'
+    )
 
 
 def get_radial_profile(image_array2d:np.ndarray, r_array:np.ndarray = None, aggregate_func=np.nanstd, pixel2arcsec:float = 0.11, stop_at_edge:bool = True, bin_size:float = 5) -> tuple[np.ndarray, np.ndarray]:
@@ -200,7 +209,7 @@ def get_noise_map(
     if input_is_noise_map:
         rp2d = image_array2d
     else:
-        r, rp = get_radial_profile(np.where(target_mask, np.nan, image_array2d), aggregate_func=np.nanstd, bin_size = 3)
+        r, rp = get_radial_profile(np.where(target_mask, np.nan, image_array2d), aggregate_func=nanmedstd, bin_size = 3)
         r, rp2d = get_radial_profile_2D(r, rp, image_array2d) # rp2d is sigma
     
     # 3. Get the weights for the variance-weighted convolution
@@ -283,7 +292,7 @@ def get_signal_map(
     if weights is None or weights is False:
         variance_weights = np.ones_like(image_array2d)
     elif weights is True:
-        r, rp = get_radial_profile(np.where(target_mask, np.nan, image_array2d), aggregate_func=np.nanstd, bin_size = 3)
+        r, rp = get_radial_profile(np.where(target_mask, np.nan, image_array2d), aggregate_func=nanmedstd, bin_size = 3)
         r, rp2d = get_radial_profile_2D(r, rp, image_array2d)
         variance_weights = rp2d**(-2)
     else:
@@ -471,11 +480,10 @@ def get_detlim_map(
     """
     # 1. Get kernel
     psf = _get_kernel(psf_or_filter)
-    
-    # 2. Get local noise estimate
-    r, rp = get_radial_profile(np.where(np.isnan(image_array2d), np.nan, image_array2d), aggregate_func=np.nanstd, bin_size = 3)
+
+    # 2. Get local noise estimate (necessary for defining PSF weighting)
+    r, rp = get_radial_profile(image_array2d, aggregate_func=nanmedstd, bin_size = 3)
     r, rp2d = get_radial_profile_2D(r, rp, image_array2d) # rp2d is sigma
-    # these will be used as PSF weights
     
     if input_is_noise_map:
         noise_map = image_array2d
@@ -490,7 +498,7 @@ def get_detlim_map(
     else:
         variance_weights = weights
     
-    # 4. Generate noise map
+    # 4. Generate noise map (converts Jy/pixel to Jy)
     noise_map = get_noise_map(
         noise_map,
         psf_or_filter=psf,

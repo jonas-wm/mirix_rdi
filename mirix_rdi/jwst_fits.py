@@ -1777,5 +1777,26 @@ class JFits:
         )
         if not has_active_plots:
             plt.show()
+        
+    def plot_north_east(
+        self,
+        color="black",
+        relative_arrow_size:float = 0.1,
+        relative_text_margin:float = 0.15
+    ):
+        """
+        Assumes a plot created with `plot_image2d` and adds north/east arrows to it.
+
+        Parameters
+        ----------
+        color : str, optional
+            Color of the arrows and text, by default "black".
+        relative_arrow_size : float, optional
+            Size of the arrows relative to the minimum axis size, by default 0.1.
+        relative_text_margin : float, optional
+            Margin from the tip of the arrows to place the text, by default 0.15.
+        """
+        RGrid.plot_north_east(self.wcs, color=color, relative_arrow_size=relative_arrow_size, relative_text_margin=relative_text_margin)
+        
 
     
