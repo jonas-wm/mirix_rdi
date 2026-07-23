@@ -81,6 +81,10 @@ def fill_nans_image(image_array2d:np.ndarray, window_size:int = 5) -> np.ndarray
         will be considered as the 2D image dimensions.
     window_size : int, optional
         Size of the window used to compute the mean of surrounding pixels, by default 5.
+    
+    Notes
+    -----
+    Actually, works for 3d or Nd arrays, as long as the last two dimensions are the 2D image dimensions. The filter will be applied to each 2D image independently.
     """
     if window_size % 2 == 0:
         raise ValueError("window_size must be an odd integer!")
@@ -201,6 +205,41 @@ def apply_rdi(image_array2d:np.ndarray, reference_array2d:np.ndarray, mask: np.n
 
     scale_factor = np.nansum(image_array2d[mask] * reference_array2d[mask]) / np.nansum(reference_array2d[mask]**2)
     return image_array2d - scale_factor * reference_array2d
+
+
+def get_rdi_params(image_array2d:np.ndarray, reference_array2d:np.ndarray, mask: np.ndarray = None, allow_intercept:bool = True) -> tuple[float, float]:
+    """
+    Get the optimal scaling factor and intercept for Reference Differential Imaging (RDI) by minimizing the residuals.
+
+    Parameters
+    ----------
+    image_array2d : np.ndarray
+        2D array representing the science image.
+    reference_array2d : np.ndarray
+        2D array representing the reference image.
+    mask : np.ndarray, optional
+        A boolean mask to define the fitting region. If None, the full image is used.
+    allow_intercept : bool, optional
+        If True, allows for a constant offset (intercept) in the scaling. Should not matter if background subtraction is applied.
+
+    Returns
+    -------
+    scale_factor : float
+        Optimal scaling factor for RDI.
+    intercept : float
+        Optimal intercept for RDI.
+    """
+    if mask is None:
+        mask = np.ones_like(image_array2d, dtype=bool)
+
+    if allow_intercept:
+        image_array2d = image_array2d - np.nanmean(image_array2d[mask])
+        reference_array2d = reference_array2d - np.nanmean(reference_array2d[mask])
+
+    scale_factor = np.nansum(image_array2d[mask] * reference_array2d[mask]) / np.nansum(reference_array2d[mask]**2)
+    intercept = np.nanmean(image_array2d[mask]) - scale_factor * np.nanmean(reference_array2d[mask]) if allow_intercept else 0.0
+
+    return scale_factor, np.nanmedian(intercept)
 
 
 def get_optimal_shift(image_array2d:np.ndarray, reference_array2d:np.ndarray, max_shift:float = None, auto_initialize:bool = True) -> tuple[float, float]:

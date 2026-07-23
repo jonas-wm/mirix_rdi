@@ -590,7 +590,10 @@ class RGrid:
 
         
     @staticmethod
-    def plot_radial_profile(r_array: np.ndarray, profile_array: np.ndarray, contrast_scale: float = None, **kwargs):
+    def plot_radial_profile(
+        r_array: np.ndarray, profile_array: np.ndarray,
+        contrast_scale: float = None, distance_pc: float = None,
+    **kwargs):
         """
         Plots a radial profile. Uses plt.<method>, therefore it uses the current subplot.
         
@@ -603,6 +606,8 @@ class RGrid:
         contrast_scale : float, optional
             If provided, adds a twin y axis in contrast scale, by default None. Put the flux of the star here, in the same units 
             as the profile array (probably Jy).
+        distance_pc : float, optional
+            If provided, adds a twin x axis in au scale, by default None. Put the distance to the object here, in parsecs.
         """
         plt.plot(r_array, np.abs(profile_array), **kwargs)
         plt.ylabel("Flux [Jy]")
@@ -623,6 +628,18 @@ class RGrid:
             ax2 = ax1.secondary_yaxis('right', functions=(forward, backward))
             ax2.set_yscale("log")
             ax2.set_ylabel("Contrast")
+            plt.sca(ax1)  # set back the current axis to the original one, in case the user wants to plot something else on it after
+
+        if distance_pc is not None:
+            ax1 = plt.gca()
+
+            def forward(x):
+                return x * distance_pc
+            def backward(x):
+                return x / distance_pc
+            
+            ax3 = ax1.secondary_xaxis('top', functions=(forward, backward))
+            ax3.set_xlabel("Separation [au]")
             plt.sca(ax1)  # set back the current axis to the original one, in case the user wants to plot something else on it after
                 
 

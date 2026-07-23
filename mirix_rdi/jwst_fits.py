@@ -330,13 +330,13 @@ class JFits:
     def noise(self) -> np.ndarray: return self.error
     
     @property
-    def photon_noise(self) -> np.ndarray: return self.var_poisson
+    def photon_noise(self) -> np.ndarray: return np.sqrt(self.var_poisson)
 
     @property
-    def read_noise(self) -> np.ndarray: return self.var_read
+    def read_noise(self) -> np.ndarray: return np.sqrt(self.var_read)
 
     @property
-    def flat_noise(self) -> np.ndarray: return self.var_flat
+    def flat_noise(self) -> np.ndarray: return np.sqrt(self.var_flat)
 
     @property
     def dq(self) -> np.ndarray: return self._get_data('DQ')
@@ -941,6 +941,33 @@ class JFits:
         dx, dy = get_optimal_shift(image_array2d, self.data, max_shift=max_shift, auto_initialize=auto_initialize)
         self.shift(dx, dy, no_subpix=no_subpix)
 
+    def _get_rotation_angle(self) -> float:
+        """
+        Finds the rotation angle in radians to align the image
+        with north up, based on the WCS of the present `JFits` object.
+
+        Returns
+        -------
+        rotation_angle_rad: float
+            The rotation angle in radians to align the image with north up, east left.
+            Apply this rotation, and switch the x axis, to convert coordinates from
+            detector frame to sky frame.
+        """
+        # Use a reference pixel near the image center, then measure the local
+        # sky direction of +North in pixel space from the WCS.
+        x0 = (self.shape[1] - 1) / 2
+        y0 = (self.shape[0] - 1) / 2
+
+        sky0 = SkyCoord.from_pixel(x0, y0, self.wcs)
+        sky_north = sky0.directional_offset_by(0 * u.deg, 1 * u.arcsec)
+        xN, yN = sky_north.to_pixel(self.wcs)
+
+        north_vec = np.array([xN - x0, yN - y0])
+
+        # Angle between the measured north direction and the positive vertical axis.
+        # Rotating by this angle puts north up and east left.
+        rotation_angle_rad = np.arctan2(north_vec[0], north_vec[1])
+        return -rotation_angle_rad
 
     def align2north(
         self,
@@ -954,25 +981,10 @@ class JFits:
         Can be an image of any dimension, only the last two dimensions will be rotated.
         """
         from scipy.ndimage import rotate
-
-        # Use a reference pixel near the image center, then measure the local
-        # sky direction of +North in pixel space from the WCS.
-        x0 = (image_array2d.shape[1] - 1) / 2
-        y0 = (image_array2d.shape[0] - 1) / 2
-
-        sky0 = SkyCoord.from_pixel(x0, y0, self.wcs)
-        sky_north = sky0.directional_offset_by(0 * u.deg, 1 * u.arcsec)
-        xN, yN = sky_north.to_pixel(self.wcs)
-
-        north_vec = np.array([xN - x0, yN - y0])
-
-        # Angle between the measured north direction and the positive vertical axis.
-        # Rotating by this angle puts north up and east left.
-        rotation_angle_deg = np.degrees(np.arctan2(north_vec[0], north_vec[1]))
-
+        rotation_angle_deg = np.degrees(self._get_rotation_angle())
         return rotate(
             image_array2d,
-            -rotation_angle_deg, # scipy convention
+            rotation_angle_deg,
             reshape=False,
             order=1,
             mode='constant',
@@ -981,6 +993,31 @@ class JFits:
             axes=(-2, -1)
         )
 
+    def sep2radec(self, sep_x: float, sep_y: float) -> tuple[float, float]:
+        """
+        Converts a separation (x, y) to a separation in RA and Dec, based on the WCS of the present `JFits` object.
+
+        Parameters
+        ----------
+        sep_x: float
+            The separation along the x-axis (horizontal).
+        sep_y: float
+            The separation along the y-axis (vertical).
+
+        Returns
+        -------
+        ra_sep: float
+            The separation in RA, in same units as input.
+        dec_sep: float
+            The separation in Dec in same units as input.
+        """
+        # 1. Get the rotation angle
+        rotation_angle_rad = self._get_rotation_angle()
+        # 2. Rotate the separation vector by the rotation angle
+        sep_rotated = np.array([sep_x, sep_y]) @ np.array([
+            [np.cos(rotation_angle_rad), np.sin(rotation_angle_rad)],
+            [-np.sin(rotation_angle_rad), np.cos(rotation_angle_rad)]])
+        return -sep_rotated[0], sep_rotated[1] # since ra increases to the east (left)
 
     # -------------------------- #
     # !-- Combine N Collapse --! #
@@ -1236,6 +1273,12 @@ class JFits:
                     self._get_data(ext.name) * scalar
                 )
         return result
+
+    def __rmul__(self, scalar: float) -> "JFits":
+        """
+        Multiply JFits data by a scalar while propagating uncertainties.
+        """
+        return self.__mul__(scalar)
 
      
     def __sub__(self, other: "JFits") -> "JFits":

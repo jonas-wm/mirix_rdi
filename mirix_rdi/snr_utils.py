@@ -42,7 +42,7 @@ def nanmedstd(arr: np.ndarray, axis=None) -> np.ndarray:
     )
 
 
-def get_radial_profile(image_array2d:np.ndarray, r_array:np.ndarray = None, aggregate_func=np.nanstd, pixel2arcsec:float = 0.11, stop_at_edge:bool = True, bin_size:float = 5) -> tuple[np.ndarray, np.ndarray]:
+def get_radial_profile(image_array2d:np.ndarray, r_array:np.ndarray = None, aggregate_func=nanmedstd, pixel2arcsec:float = 0.11, stop_at_edge:bool = True, bin_size:float = 5) -> tuple[np.ndarray, np.ndarray]:
     """
     Compute the radial profile of a 2D image array using a specified aggregation function. 
 
@@ -53,7 +53,7 @@ def get_radial_profile(image_array2d:np.ndarray, r_array:np.ndarray = None, aggr
     r_array : np.ndarray, optional
         1D array of radial distances bins for the radial profile estimation (in arcseconds). If None, the pixel scale defines the bins (default is None).
     aggregate_func : function, optional
-        Function to aggregate pixel values at each radius (default is np.std). Must take a 1D array as input and return a single value. Must be intensive (e.g., np.mean, np.median, np.std, but not something proportional to the number of pixels in the bin).
+        Function to aggregate pixel values at each radius (default is nanmedstd). Must take a 1D array as input and return a single value. Must be intensive (e.g., np.mean, np.median, np.std, but not something proportional to the number of pixels in the bin).
     pixel2arcsec : float, optional
         Pixel scale (in arcseconds/pixel) to convert pixel radii to arcseconds (default is 0.11).
     stop_at_edge : bool, optional
@@ -96,9 +96,8 @@ def get_radial_profile(image_array2d:np.ndarray, r_array:np.ndarray = None, aggr
     # 3. Define radial bins
     if r_array is None:
         r_bins = np.arange(
-            1.5 * bin_size, max_r, bin_size # skip first pixels, this is the star,we don't care anyway
+            0, max_r, bin_size 
         )
-        r_bins = np.concatenate(([0.0], r_bins))
     else:
         r_bins = r_array
     r_bin_centers = 0.5 * (r_bins[:-1] + r_bins[1:])

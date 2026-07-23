@@ -15,7 +15,7 @@ from .fft_utils import shift_image, rotate_image, get_optimal_shift
 from .fft_utils import find_star_position, center_image, align_image
 from .fft_utils import crop_to
 from .fft_utils import convolve_image, get_optimal_kernel
-from .fft_utils import apply_rdi
+from .fft_utils import apply_rdi, get_rdi_params
 
 # 4. Flux measurement
 from .flux_measurement_utils import measure_flux, get_flux, get_corrected_kernel
@@ -34,7 +34,7 @@ from .rdi_utils import apply_brdi, apply_mrdi, apply_pca, apply_wrdi
 
 # 9. SNR utils
 from .snr_utils import get_snr, get_snr_correction, get_corrected_snr
-from .snr_utils import get_radial_profile, get_radial_profile_2D
+from .snr_utils import get_radial_profile, get_radial_profile_2D, nanmedstd
 from .snr_utils import get_detlim_map, get_detlim_curve
 from .snr_utils import get_gaussian_kernel, get_aperture_kernel
 from .snr_utils import get_localstd_map
