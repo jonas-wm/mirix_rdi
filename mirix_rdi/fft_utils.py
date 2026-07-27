@@ -228,16 +228,24 @@ def get_rdi_params(image_array2d:np.ndarray, reference_array2d:np.ndarray, mask:
         Optimal scaling factor for RDI.
     intercept : float
         Optimal intercept for RDI.
+
+    Notes
+    -----
+    The function `apply_rdi` basically applies:
+    ```python
+    residuals = image_array2d - scale_factor * reference_array2d - intercept
+    ```
     """
     if mask is None:
         mask = np.ones_like(image_array2d, dtype=bool)
 
     if allow_intercept:
-        image_array2d = image_array2d - np.nanmean(image_array2d[mask])
-        reference_array2d = reference_array2d - np.nanmean(reference_array2d[mask])
+        image_mean, reference_mean = np.nanmean(image_array2d[mask]), np.nanmean(reference_array2d[mask])
+        image_array2d = image_array2d - image_mean
+        reference_array2d = reference_array2d - reference_mean
 
     scale_factor = np.nansum(image_array2d[mask] * reference_array2d[mask]) / np.nansum(reference_array2d[mask]**2)
-    intercept = np.nanmean(image_array2d[mask]) - scale_factor * np.nanmean(reference_array2d[mask]) if allow_intercept else 0.0
+    intercept = intercept = image_mean - scale_factor * reference_mean if allow_intercept else 0.0
 
     return scale_factor, np.nanmedian(intercept)
 
@@ -249,10 +257,10 @@ def get_optimal_shift(image_array2d:np.ndarray, reference_array2d:np.ndarray, ma
     
     Parameters
     ----------
+    image_array2d : np.ndarray
+        2D array of the science image, onto which the reference image will be aligned.
     reference_image : np.ndarray
-        2D array of the reference image.
-    science_image : np.ndarray
-        2D array of the science image.
+        2D array of the reference image, to be shifted.
     max_shift : float, optional
         Maximum allowed shift in pixels. If the initial guess is above this threshold, it will be
         reset to (0, 0) to avoid local minima. Default is None, which means no threshold will be applied.

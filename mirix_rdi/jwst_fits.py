@@ -854,8 +854,8 @@ class JFits:
         """
         # 1. Crop columns first
         while True:
-            col_nan_fraction = np.isnan(self.data).mean(axis=0)
-            if col_nan_fraction.max() <= treshold:
+            col_nan_fraction:np.ndarray = np.isnan(self.data).mean(axis=0)
+            if col_nan_fraction.max(initial=0) <= treshold:
                 break
             # crop one column from each side
             self.apply(
@@ -864,8 +864,9 @@ class JFits:
             )
         # 2. Then crop rows
         while True:
-            row_nan_fraction = np.isnan(self.data).mean(axis=1)
-            if row_nan_fraction.max() <= treshold:
+            row_nan_fraction:np.ndarray = np.isnan(self.data).mean(axis=1)
+            
+            if row_nan_fraction.max(initial=0) <= treshold:
                 break
             # crop one row from each side
             self.apply(
@@ -897,7 +898,7 @@ class JFits:
         """
         Center the star in the image using a 2D gaussian fit.
         """ 
-        assert self.ndim == 2, "Centering is only implemented for 2D images."
+        # assert self.ndim == 2, "Centering is only implemented for 2D images."
 
         if self.is_miri_coronagraphy:
             # shift by the known offset of the coronagraph center
@@ -1437,22 +1438,32 @@ class JFits:
             return True
         return oplanet.is_star_alias(self._target, name)
     
-    def stpsf(self) -> np.ndarray:
+    def stpsf(self, wfe:bool = False) -> np.ndarray:
         """
         Returns a synthetic PSF for the observation, at the correct position.
+    
+        Parameters
+        ----------
+        wfe: bool
+            If True, returns a PSF generated from wavefront errors
+            loaded at the date of the observation. If False, returns
+            a PSF with default wavefront errors. Default is False.
         """
         assert self.ndim == 2, "PSF generation is only implemented for 2D images."
         from .psf_utils import get_psf, crop_to
+        date = self.date if wfe else None
 
-        if hasattr(self, "_cached_psf"):
+        if hasattr(self, "_cached_psf") and wfe:
             psf = self._cached_psf
         else:
             psf = get_psf(
                 self.filter,
                 oversample=4 if self.is_miri_coronagraphy else 1, # for coronagraphy, we need a higher oversampling to get the center right
-                downsample_factor=4 if self.is_miri_coronagraphy else 1
+                downsample_factor=4 if self.is_miri_coronagraphy else 1,
+                date = date,
             )
-            self._cached_psf = psf
+            if wfe:
+                self._cached_psf = psf
 
         # crop to image size
         shape = self.data.shape[-2:]
@@ -1474,12 +1485,19 @@ class JFits:
     # !-- Context Manager --! #
     # ----------------------- #
 
-    def psfsub(_self):
+    def psfsub(_self, wfe:bool = False):
         """
         Returns a context manager that subtracts a synthetic PSF from the data when entering,
         and adds it back when exiting, so that the original data is not modified outside of
         the context. This can be useful to perform operations that might be biased by the 
         presence of the star as the center, such as finding bad pixel.
+
+        Parameters
+        ----------
+        wfe: bool
+            If True, uses a PSF generated from wavefront errors loaded at the date of the observation.
+            If False, uses a PSF with default wavefront errors. Default is False. Probably not very
+            useful to include wavefront errors here.
         """
 
         class PSFSubContext:
@@ -1491,7 +1509,7 @@ class JFits:
                 from .psf_utils import get_psf
                 from .fft_utils import apply_rdi, fill_nans_image
 
-                psf = self.jfits.stpsf()
+                psf = self.jfits.stpsf(wfe=wfe)
                 residuals = apply_rdi(self.jfits.data, psf, allow_intercept=True)
                 subtracted_psf = self.jfits.data - residuals # this has nans now!
                 self.jfits._temp_subtracted_psf = fill_nans_image(subtracted_psf) # i don't like it very much...
@@ -1511,20 +1529,26 @@ class JFits:
         to the data. Not available for coronagraphic data.
         """
         assert not self.is_miri_coronagraphy, "Flux measurement is not implemented for coronagraphic data."
-        with self.psfsub():
-            flux = np.sum(self._temp_subtracted_psf) / np.sum(self.stpsf())
+        with self.psfsub(wfe=False):
+            flux = np.sum(self._temp_subtracted_psf) / np.sum(self.stpsf(wfe=False))
         return flux
 
     # ------------------ #
     # !-- Simulation --! #
     # ------------------ #
     
-    def sim(self) -> "JFits":
+    def sim(self, wfe: bool = False) -> "JFits":
         """
         Returns a simulated version of the `JFits` object, by replacing the data with a synthetic PSF
         with flux correponding to the remeasured flux in the image, background level corresponding
         to the measured background level in the image, and adding gaussian noise corresponding to 
         the noise level present in the `ERR` extension of the `JFits` object.
+
+        Parameters
+        ----------
+        wfe: bool
+            If True, uses a PSF generated from wavefront errors loaded at the date of the
+            observation. If False, uses a PSF with default wavefront errors. Default is False.
         """
         # 1. Estimate the background level
         from .bkgsub_utils import remove_background
@@ -1534,7 +1558,7 @@ class JFits:
         flux = self.measure_flux()
         
         # 3. Get the synthetic PSF
-        psf = self.stpsf()
+        psf = self.stpsf(wfe)
         
         # 4. Get the photon noise
         noisy_data = np.random.normal(loc=0, scale=self.error)

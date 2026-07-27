@@ -363,6 +363,7 @@ class RGrid:
         colorbar_label:str = None,
         colormap:Literal['viridis', 'plasma', 'inferno', 'magma', 'cividis', 'hsv', 'bwr'] = 'cividis',
         colorbar_shrink:float = 1.0,
+        colorbar_pad:float = 0.02,
         symmetric_colorbar:bool = False,
         circle_inner:float = None,
         circle_outer:float = None,
@@ -398,6 +399,8 @@ class RGrid:
             Colormap to use for the plot. Defaults to 'cividis'. Use 'hsv' for phase maps. Use 'bwr' for difference maps.
         colorbar_shrink: float, optional
             Shrink factor for the colorbar. Defaults to 1.0 (no shrink).
+        colorbar_pad: float, optional
+            Padding between the colorbar and the plot. Defaults to 0.02.
         circle_outer: float, optional
             If set, draws a circle of the specified radius on the plot and hides the rest of the image.
             In the same units as the grid.
@@ -477,7 +480,7 @@ class RGrid:
                 cmap=colormap, vmin=vmin, vmax=vmax
             )
         if colorbar_label is not None:
-            plt.colorbar(label=colorbar_label, shrink=colorbar_shrink)
+            plt.colorbar(label=colorbar_label, shrink=colorbar_shrink, pad=colorbar_pad)
         
         from matplotlib.patches import Circle
         if circle_outer is not None:
@@ -497,6 +500,10 @@ class RGrid:
             outer_circle = 1.22 * circle_outer
             ax.set_xlim(-outer_circle, outer_circle)
             ax.set_ylim(-outer_circle, outer_circle)
+
+            ax.spines["top"].set_visible(False)
+            ax.spines["right"].set_visible(False)
+            
         if circle_inner is not None:
             ax = plt.gca()
             # Draw black circle contour
@@ -777,6 +784,7 @@ def plot_image2d(
     colorbar_label:str = 'Flux [Jy/pixel]',
     colormap:Literal['viridis', 'plasma', 'inferno', 'magma', 'cividis', 'bwr', 'hsv'] = 'cividis',
     colorbar_shrink:float = 1.0,
+    colorbar_pad:float = 0.02,
     symmetric_colorbar:bool = False,
     circle_inner:float = None,
     circle_outer:float = None,
@@ -814,6 +822,8 @@ def plot_image2d(
         Colormap to use for the plot. Defaults to 'cividis'. Use 'hsv' for phase maps. Use 'bwr' for difference maps.
     colorbar_shrink: float, optional
         Shrink factor for the colorbar. Defaults to 1.0 (no shrink).
+    colorbar_pad: float, optional
+        Padding between the colorbar and the plot. Defaults to 0.02.
     symmetric_colorbar: bool, optional
         Whether to use a symmetric colorbar around zero.
     circle_inner: float, optional
@@ -843,6 +853,7 @@ def plot_image2d(
         colorbar_label=colorbar_label,
         colormap=colormap,
         colorbar_shrink=colorbar_shrink,
+        colorbar_pad=colorbar_pad,
         symmetric_colorbar=symmetric_colorbar,
         circle_inner=circle_inner,
         circle_outer=circle_outer
