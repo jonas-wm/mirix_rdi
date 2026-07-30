@@ -70,7 +70,7 @@ def remove_bad_pixels(image_array2d:np.ndarray, threshold:float = 4, window_size
 
 
 
-def fill_nans_image(image_array2d:np.ndarray, window_size:int = 5) -> np.ndarray:
+def fill_nans_image(image_array2d:np.ndarray, window_size:int = 5, repeat:bool = True) -> np.ndarray:
     """
     Removes NaN values from a 2D image by applying a generic filter that replaces NaNs with the mean of surrounding pixels.
     
@@ -81,6 +81,9 @@ def fill_nans_image(image_array2d:np.ndarray, window_size:int = 5) -> np.ndarray
         will be considered as the 2D image dimensions.
     window_size : int, optional
         Size of the window used to compute the mean of surrounding pixels, by default 5.
+    repeat : bool, optional
+        If True, the process will be repeated until no NaN values remain. If False,
+        it will be applied only once, by default True.
     
     Notes
     -----
@@ -93,17 +96,24 @@ def fill_nans_image(image_array2d:np.ndarray, window_size:int = 5) -> np.ndarray
     # 1. Find all bad pixels
     bad_pixels = np.isnan(image_array2d)
 
-    # 2. Shift everyone around
+    # 2. Loop if repeat is True
+    if repeat:
+        while np.any(bad_pixels):
+            image_array2d = fill_nans_image(image_array2d, window_size=window_size, repeat=False)
+            bad_pixels = np.isnan(image_array2d)
+        return image_array2d
+
+    # 3. Shift everyone around
     shifted_images = [
         np.roll(image_array2d, shift=(i,j), axis=(-2, -1))
         for i in range(-half_window, half_window + 1)
         for j in range(-half_window, half_window + 1)
     ]
 
-    # 3. Average out
+    # 4. Average out
     averaged_image = np.nanmean(shifted_images, axis=0)
 
-    # 4. Fill bad pixels
+    # 5. Fill bad pixels
     filled_image = image_array2d.copy()
     filled_image[bad_pixels] = averaged_image[bad_pixels]
     return filled_image

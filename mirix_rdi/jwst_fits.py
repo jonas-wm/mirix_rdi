@@ -757,11 +757,25 @@ class JFits:
             on_extensions=['SCI', 'ERR', 'VAR_POISSON', 'VAR_RNOISE', 'VAR_FLAT']
         )
 
-    def fill_nans(self):
-        """Fill NaN values in the data and everything else as well"""
+    def fill_nans(self, window_size:int = 5, repeat: bool = True):
+        """
+        Removes NaN values from a 2D image by applying a generic filter that replaces NaNs with the mean of surrounding pixels.
+        
+        Parameters
+        ----------
+        window_size : int, optional
+            Size of the window used to compute the mean of surrounding pixels, by default 5.
+        repeat : bool, optional
+            If True, the process will be repeated until no NaN values remain. If False,
+            it will be applied only once, by default True.
+        
+        Notes
+        -----
+        Actually, works for 3d or Nd arrays.
+        """
         from .fft_utils import fill_nans_image
         self.apply(
-            fill_nans_image,
+            lambda data: fill_nans_image(data, window_size=window_size, repeat=repeat),
             on_extensions=['SCI', 'ERR', 'VAR_POISSON', 'VAR_RNOISE', 'VAR_FLAT']
         )
 
@@ -1537,7 +1551,7 @@ class JFits:
     # !-- Simulation --! #
     # ------------------ #
     
-    def sim(self, wfe: bool = False) -> "JFits":
+    def sim(self, psf:bool = True, wfe: bool = False) -> "JFits":
         """
         Returns a simulated version of the `JFits` object, by replacing the data with a synthetic PSF
         with flux correponding to the remeasured flux in the image, background level corresponding
@@ -1546,6 +1560,9 @@ class JFits:
 
         Parameters
         ----------
+        psf: bool
+            If True, put's a scaled, aligned PSF in the image. If False, only adds gaussian noise.
+            Put to False if you generate simulated data from PSF subtracted images.
         wfe: bool
             If True, uses a PSF generated from wavefront errors loaded at the date of the
             observation. If False, uses a PSF with default wavefront errors. Default is False.
@@ -1553,12 +1570,19 @@ class JFits:
         # 1. Estimate the background level
         from .bkgsub_utils import remove_background
         background_level = self.data - remove_background(self.data)
-        
-        # 2. Measure the flux of the star
-        flux = self.measure_flux()
-        
-        # 3. Get the synthetic PSF
-        psf = self.stpsf(wfe)
+
+        if psf:
+            # 2. Measure the flux of the star
+            flux = self.measure_flux()
+            
+            # 3. Get the synthetic PSF
+            psf = self.stpsf(wfe)
+        else:
+            psf = np.zeros(self.data.shape[-2:]) # no PSF, just noise and background
+
+        # 4. Duplicate the PSF along any additional dimensions of the data (for instance if the data is 3D or 4D)
+        while psf.ndim < self.data.ndim:
+            psf = psf[None, ...]
         
         # 4. Get the photon noise
         noisy_data = np.random.normal(loc=0, scale=self.error)
