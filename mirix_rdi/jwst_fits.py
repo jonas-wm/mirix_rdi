@@ -1579,6 +1579,7 @@ class JFits:
             psf = self.stpsf(wfe)
         else:
             psf = np.zeros(self.data.shape[-2:]) # no PSF, just noise and background
+            flux = 0.0
 
         # 4. Duplicate the PSF along any additional dimensions of the data (for instance if the data is 3D or 4D)
         while psf.ndim < self.data.ndim:
