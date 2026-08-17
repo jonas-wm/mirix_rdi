@@ -98,6 +98,8 @@ class RGrid:
         dx = pixel2arcsec
         return RGrid(Nx, dx, Ny, dx, unit='arcsec', distance_pc=distance_pc, pixel2arcsec=pixel2arcsec)
 
+    def __repr__(self):
+        return f"<RGrid(Nx={self.Nx}, dx={self.dx:.3g}, Ny={self.Ny}, dy={self.dy:.3g}, unit={self.unit})>"
         
 
     def __eq__(self, other):
