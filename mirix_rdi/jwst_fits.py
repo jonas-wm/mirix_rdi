@@ -1435,6 +1435,23 @@ class JFits:
         scale_factor = np.sum(image_jfits.data[mask] * reference_jfits.data[mask]) / np.sum(reference_jfits.data[mask]**2)
         return image_jfits - scale_factor * reference_jfits
 
+    @staticmethod
+    def rot90(jfits: "JFits", k: int = 1) -> "JFits":
+        """
+        Rotate the JFits data by 90 degrees k times, and rotates
+        the extensions accordingly.
+
+        Returns
+        -------
+        JFits
+            The rotated JFits object.
+        """
+        result = jfits.copy()
+        result.apply(
+            lambda x: np.rot90(x, k=k, axes=(-2, -1)),
+        )
+        return result
+
 
     
     # ---------------- #
@@ -1465,7 +1482,7 @@ class JFits:
         """
         assert self.ndim == 2, "PSF generation is only implemented for 2D images."
         from .psf_utils import get_psf, crop_to
-        date = self.date if wfe else None
+        date = self.observation_date if wfe else None
 
         if hasattr(self, "_cached_psf") and wfe:
             psf = self._cached_psf
@@ -1521,12 +1538,12 @@ class JFits:
             
             def __enter__(self):
                 from .psf_utils import get_psf
-                from .fft_utils import apply_rdi, fill_nans_image
+                from .fft_utils import apply_rdi, fill_nans_image, get_rdi_params
 
                 psf = self.jfits.stpsf(wfe=wfe)
-                residuals = apply_rdi(self.jfits.data, psf, allow_intercept=True)
-                subtracted_psf = self.jfits.data - residuals # this has nans now!
-                self.jfits._temp_subtracted_psf = fill_nans_image(subtracted_psf) # i don't like it very much...
+                a, b = get_rdi_params(self.jfits.data, psf, allow_intercept=True)
+                subtracted_psf = a * psf #+ b
+                self.jfits._temp_subtracted_psf = subtracted_psf # i don't like it very much...
                 
                 self.jfits.data -= self.jfits._temp_subtracted_psf # subtract the PSF from the data
                 return self.jfits
@@ -1536,6 +1553,27 @@ class JFits:
                 self.jfits._temp_subtracted_psf = None # remove the temporary attribute
 
         return PSFSubContext(_self)
+
+    def bkgsub(_self):
+        """
+        Returns a context manager that subtracts the background from the data when entering,
+        and adds it back when exiting, so that the original data is not modified outside of
+        the context.
+        """
+        class BkgSubContext:
+            def __init__(self, jfits: "JFits"):
+                self.jfits = jfits
+                self.background = None
+            
+            def __enter__(self):
+                from .bkgsub_utils import remove_background
+                self.background = remove_background(self.jfits.data)
+                self.jfits.data -= self.background
+                return self.jfits
+            
+            def __exit__(self, exc_type, exc_val, exc_tb):
+                self.jfits.data += self.background
+        return BkgSubContext(_self)
     
     def measure_flux(self) -> float:
         """
@@ -1551,7 +1589,13 @@ class JFits:
     # !-- Simulation --! #
     # ------------------ #
     
-    def sim(self, psf:bool = True, wfe: bool = False) -> "JFits":
+    def sim(
+        self,
+        psf:bool = True,
+        wfe: bool = False,
+        noise: bool = True,
+        background: bool = True
+    ) -> "JFits":
         """
         Returns a simulated version of the `JFits` object, by replacing the data with a synthetic PSF
         with flux correponding to the remeasured flux in the image, background level corresponding
@@ -1566,10 +1610,17 @@ class JFits:
         wfe: bool
             If True, uses a PSF generated from wavefront errors loaded at the date of the
             observation. If False, uses a PSF with default wavefront errors. Default is False.
+        noise: bool
+            If True, adds gaussian noise to the image. If False, no noise is added.
+        background: bool
+            If True, adds background level to the image. If False, no background is added.
         """
         # 1. Estimate the background level
-        from .bkgsub_utils import remove_background
-        background_level = self.data - remove_background(self.data)
+        if not background:
+            background_level = 0
+        else:
+            from .bkgsub_utils import remove_background
+            background_level = np.nanmedian(self.data - remove_background(self.data))
 
         if psf:
             # 2. Measure the flux of the star
@@ -1586,7 +1637,11 @@ class JFits:
             psf = psf[None, ...]
         
         # 4. Get the photon noise
-        noisy_data = np.random.normal(loc=0, scale=self.error)
+        if noise:
+            noisy_data = np.random.normal(loc=0, scale=self.error)
+            noisy_data[np.isnan(noisy_data)] = 0 # replace nans by zeros
+        else:
+            noisy_data = 0
         
         # 5. Create the simulated data
         simulated_data = flux * psf + background_level + noisy_data
@@ -1594,6 +1649,7 @@ class JFits:
         # 6. Return the JFits object
         jf = self.copy()
         jf.data = simulated_data
+        jf._set_data('ERR', np.where(~np.isnan(self.error), self.error, 0)) # keep the same error extension
         return jf
     
     @staticmethod

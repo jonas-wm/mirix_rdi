@@ -111,7 +111,7 @@ def fill_nans_image(image_array2d:np.ndarray, window_size:int = 5, repeat:bool =
     ]
 
     # 4. Average out
-    averaged_image = np.nanmean(shifted_images, axis=0)
+    averaged_image = np.nanmedian(shifted_images, axis=0)
 
     # 5. Fill bad pixels
     filled_image = image_array2d.copy()

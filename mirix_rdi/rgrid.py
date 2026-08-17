@@ -346,6 +346,18 @@ class RGrid:
         if y_max is not None:
             mask = mask & (self.yy <= y_max)
         return mask
+
+    def indices(self, x, y) -> tuple[int, int]:
+        """
+        Returns the pixel indices corresponding to the input coordinates
+        (x, y) in the unit of the grid. Returns (ix, iy) as integers.
+
+        Returns
+        -------
+        tuple[int, int]
+            Pixel indices (ix, iy) corresponding to the input coordinates (x, y).
+        """
+        return np.unravel_index(np.argmin((self.xx - x)**2 + (self.yy - y)**2), self.shape)[::-1] # from y,x to x,y indexing
     
 
     # ------------- #
@@ -355,7 +367,7 @@ class RGrid:
     def plot(
         self,
         image:np.ndarray,
-        qmin:float = 0.001,
+        qmin:float = None,
         qmax:float = None,
         vmin:float = None,
         vmax:float = None,
@@ -378,7 +390,7 @@ class RGrid:
             The image to plot. 2D array of shape (Ny, Nx), real.
         qmin: float, optional
             Minimum quantile to use for setting the colorbar range. Only used if vmin is not set. If qmax is not set, it will be set to 1 - qmin.
-            Defaults to 0.001.
+            Defaults to 0.001 if both qmin and qmax are not set.
         qmax: float, optional
             Maximum quantile to use for setting the colorbar range. Only used if vmax is not set. If qmin is not set, it will be set to 1 - qmax.
             Defaults to None.
@@ -430,14 +442,18 @@ class RGrid:
             Z = np.where(mask, image, np.nan)
 
         # if qmin is set but not qmax, assume symmetric quantiles
+        if qmin is None:
+            if qmax is not None:
+                qmin = 1 - qmax
+            else:
+                qmin = 0.001
         if qmin is not None and qmax is None:
             qmax = 1 - qmin
-        if qmax is not None and qmin is None:
-            qmin = 1 - qmax
         if symmetric_colorbar and vmin is None and vmax is not None:
             vmin = -vmax
         if symmetric_colorbar and vmax is None and vmin is not None:
             vmax = -vmin
+            
             
         # set colorbar range
         vmin = np.nanquantile(Z, qmin) if vmin is None else vmin
@@ -776,7 +792,7 @@ class RGrid:
 
 def plot_image2d(
     image:np.ndarray,
-    qmin:float = 0.001,
+    qmin:float = None,
     qmax:float = None,
     vmin:float = None,
     vmax:float = None,

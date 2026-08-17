@@ -42,7 +42,14 @@ def nanmedstd(arr: np.ndarray, axis=None) -> np.ndarray:
     )
 
 
-def get_radial_profile(image_array2d:np.ndarray, r_array:np.ndarray = None, aggregate_func=nanmedstd, pixel2arcsec:float = 0.11, stop_at_edge:bool = True, bin_size:float = 5) -> tuple[np.ndarray, np.ndarray]:
+def get_radial_profile(
+    image_array2d:np.ndarray,
+    aggregate_func=nanmedstd,
+    pixel2arcsec:float = 0.11,
+    stop_at_edge:bool = True,
+    bin_size:float = 3,
+    bin_subdivision:int = 3
+) -> tuple[np.ndarray, np.ndarray]:
     """
     Compute the radial profile of a 2D image array using a specified aggregation function. 
 
@@ -50,8 +57,6 @@ def get_radial_profile(image_array2d:np.ndarray, r_array:np.ndarray = None, aggr
     ----------
     image_array2d : np.ndarray
         2D image array from which to compute the radial profile.
-    r_array : np.ndarray, optional
-        1D array of radial distances bins for the radial profile estimation (in arcseconds). If None, the pixel scale defines the bins (default is None).
     aggregate_func : function, optional
         Function to aggregate pixel values at each radius (default is nanmedstd). Must take a 1D array as input and return a single value. Must be intensive (e.g., np.mean, np.median, np.std, but not something proportional to the number of pixels in the bin).
     pixel2arcsec : float, optional
@@ -59,18 +64,48 @@ def get_radial_profile(image_array2d:np.ndarray, r_array:np.ndarray = None, aggr
     stop_at_edge : bool, optional
         If True, stops the radial profile at the edge of the image (default is True). Helps avoiding corner effects.
     bin_size : float, optional
-        Size of the radial bins. By default 5 (i.e., bins of 5 pixels).
-        Always in pixels.
+        Size of the radial bins. By default 2 (i.e., bins of 2 pixels).
+        Allways in pixels.
+    bin_subdivision : int, optional
+        Number of subdivision in each bin. It means that the aggregation
+        will be performed on `bin_subdivision` overlapping sub-bins of size `bin_size`, and the final value will be the mean of these sub-bins.
 
     Returns
     -------
     tuple[np.ndarray, np.ndarray]
-        radii and corresponding aggregated values.
+        radii in units defined by `pixel2arcsec`,
+        and corresponding aggregated values.
     
     Notes
     -----
     The star is assumed to be at the center of the image.
     """
+    assert bin_subdivision <= bin_size, "bin_subdivision must be smaller than bin_size, otherwise subdivision of less than 1 pixel might exist."
+    # 1. Get the grid in pixels
+    rgrid = RGrid.from_image(image_array2d).to_pixel()
+
+    # 2. Define the bins
+    max_radius = np.max(rgrid.rr) if not stop_at_edge else np.min([np.abs(rgrid.xx).max(), np.abs(rgrid.yy).max()])
+    r_bins_left = np.arange(0, max_radius-bin_size, bin_size/bin_subdivision)
+    r_bins_right = r_bins_left + bin_size # they overlap!
+    r_bin_centers = 0.5 * (r_bins_left + r_bins_right)
+    r_bin_centers[0] = 0.0  # set the first bin center to 0
+
+    # 3. Compute the radial profile for each sub-bin
+    radial_profile_subbins = [
+        aggregate_func(
+            image_array2d[
+                (rgrid.rr >= r_bin_l) & (rgrid.rr < r_bin_r)
+            ]
+        ) for r_bin_l, r_bin_r in zip(r_bins_left, r_bins_right)
+    ]
+
+    # 4. Return with the correct units
+    return r_bin_centers * pixel2arcsec, np.array(radial_profile_subbins)
+    
+
+
+
     rgrid = RGrid.from_image(image_array2d).to_pixel()
     # 1. Get radial distance value for each pixel
     R = rgrid.rr * pixel2arcsec  # in arcseconds or pixels
@@ -493,7 +528,7 @@ def get_detlim_map(
     if weights is None or weights is False:
         variance_weights = np.ones_like(image_array2d)
     elif weights is True:
-        variance_weights = rp2d**(-2)
+        variance_weights = noise_map**(-2)
     else:
         variance_weights = weights
     
@@ -595,7 +630,7 @@ def get_localstd_map(
     image_for_mean : np.ndarray, optional
         2D array representing the image to be used for computing the azimutal mean.
         If None, `image_array2d` is used. Put here a version of the image with sources
-        subtracted out.
+        subtracted out. This doesn't impact result much though.
     window_size : int, default=15
         Size of the square window over which to compute the local noise estimate. Should be
         about `lambda/D` in pixels, so this should more or less correspond to 2/3rd of the wavelength
