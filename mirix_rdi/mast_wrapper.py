@@ -76,7 +76,8 @@ def jwst_download(
     mast_folder: str = None,
     pipeline_folder: str = None,
     steps: dict = None,
-    reprocess: bool = False
+    reprocess: bool = False,
+    query_filters: str|list[str] = None
 ) -> list[str]:
     """
     Downloads the relevant JWST files from MAST for given proposal ID(s), filter(s) and target(s). 
@@ -107,6 +108,11 @@ def jwst_download(
     reprocess: bool, optional
         Whether to reprocess the data even if the output files already exist.
         Defaults to False.
+    query_filters: str| list[str], optional
+        Some filters are not available by query. You sometimes need to query for a different filter, and then
+        filter the results to the desired filter. This parameter allows you to specify the filter(s) that will
+        be used for the MAST query, while the `filters` parameter will be used to filter the results. Defaults to None.
+        Use when you want the FND filters (target acquisition for coronagraphy). For instance, `filters` = "FND"`, `query_filters` = "F1140C".
     """
 
     # 1. Check inputs
@@ -117,6 +123,11 @@ def jwst_download(
         filters = [filters]
     if targets is not None and isinstance(targets, str):
         targets = [targets]
+    if query_filters is None:
+        query_filters = filters
+    if isinstance(query_filters, str):
+        query_filters = [query_filters]
+
     steps = get_steps_dict(filters) if steps is None else steps
     uncal2rate_steps = {key: value for key, value in steps.items() if key not in ["bkg_subtract", "flat_field", "photom", "resample"]}
     rate2cal_steps = {key: value for key, value in steps.items() if key in ["bkg_subtract", "flat_field", "photom", "resample"]}
@@ -163,7 +174,8 @@ def jwst_download(
         obs = Observations.query_criteria(
             obs_collection="JWST",
             proposal_id=pids,
-            filters=filters,
+            #filters=filters,
+            filters=query_filters
         )
 
         Message(f"Found {len(obs)} files.", "#")
@@ -191,6 +203,7 @@ def jwst_download(
     # --------------------- #
 
     products = Observations.get_product_list(obs)
+    products.to_pandas().to_csv("all_products.csv", index=False)
     # filter out the products that correspond to the wrong filter
     products = products[
         [product["filters"].split(";")[0] in filters for product in products]
@@ -202,7 +215,7 @@ def jwst_download(
         productType="SCIENCE",
         productSubGroupDescription=_from.upper(),
     )
-
+    products.to_pandas().to_csv("filtered_products.csv", index=False)
     download_infos = []
     with Message(f"Downloading {len(products)} files"):
         for i in ProgressBar(range(len(products)), size=len(products)):

@@ -68,7 +68,7 @@ def get_psf(
     # 2. Check filter name
     filter = filter.split("_")[-1].split("/")[-1]
     filter = filter.upper()
-    assert filter.startswith("F") and filter.endswith(("C", "W")), "Filter name should be in the format 'FxxxxC' or 'FxxxxW' (e.g., F1140C, F1550W, etc.)"
+    assert filter.startswith("F") and filter.endswith(("C", "W")) or filter=="FND", "Filter name should be in the format 'FxxxxC' or 'FxxxxW' (e.g., F1140C, F1550W, etc.)"
 
     assert oversample % downsample_factor == 0, "Downsampling factor must be a divisor of the oversampling factor."
 
