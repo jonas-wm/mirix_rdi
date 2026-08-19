@@ -35,9 +35,9 @@ from .rdi_utils import apply_brdi, apply_mrdi, apply_pca, apply_wrdi
 # 9. SNR utils
 from .snr_utils import get_snr, get_snr_correction, get_corrected_snr
 from .snr_utils import get_radial_profile, get_radial_profile_2D, nanmedstd
-from .snr_utils import get_detlim_map, get_detlim_curve
+from .snr_utils import get_detlim_map, get_detlim_curve, flux2snr_factor
 from .snr_utils import get_gaussian_kernel, get_aperture_kernel
-from .snr_utils import get_localstd_map
+#from .snr_utils import get_localstd_map
 
 # 10. Grid
 from .rgrid import RGrid, plot_image2d, plot_north_east

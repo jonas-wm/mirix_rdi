@@ -7,6 +7,8 @@ from .psf_utils import get_psf
 from oakley import *
 from .fft_utils import shift_image, find_star_position
 from .rgrid import RGrid
+from scipy.stats import norm
+from typing import Literal
 
 
 # ------------- #
@@ -362,6 +364,7 @@ def get_snr(
         2D boolean array representing the target. It will get masked out in order not to bias the noise estimate.
         If None, no masking will be applied. By default None. This is only used if weights is True, since the weights
         are computed from the local noise estimate, which can be biased by the presence of the target.
+        Actually, that has been fixed, this parameter will be removed.
     weights : np.ndarray | bool | None, optional
         2D array representing the weights used for the variance-weighted convolution in the SNR calculation.
         If None (or False), no variance-weighting will be applied (the weights will be ones). If True, the weights will be computed as
@@ -452,6 +455,9 @@ def get_corrected_snr(
 ) -> np.ndarray:
     """
     Correct the SNR map for correlated noise, using the `get_snr_correction` function.
+
+    You should probably use the `get_snr_correction` anyway, as you will most certainly need
+    the coefficients to correct the detection limits or flux measurmenets as well.
     """
     scale, offset = get_snr_correction(snr_map)
     snr_map_corrected = (snr_map + offset) / scale
@@ -463,16 +469,15 @@ def get_corrected_snr(
 # !-- Detection Limits --! #
 # ------------------------ #
 
-def get_detlim_map(
+def flux2snr_factor(
     image_array2d: np.ndarray,
     psf_or_filter:np.ndarray|str,
     weights: np.ndarray | bool | None = True,
     input_is_noise_map: bool = False,
-    n_sigmas:int = 5
-) -> np.ndarray:
+) -> float:
     """
-    Calculate the detection limit map for an image, for SNR calculations. 
-    
+    Returns the conversion factor from flux to SNR.
+
     Parameters
     ----------
     image_array2d : np.ndarray
@@ -480,9 +485,6 @@ def get_detlim_map(
         azimutal standard deviation profile.
     psf_or_filter : np.ndarray or str
         The PSF kernel used for the convolution in the SNR calculation. Will be automatically normalized to 1.
-    target_mask : np.ndarray, optional
-        2D boolean array representing the target. It will get masked out in order not to bias the noise estimate.
-        If None, no masking will be applied. By default None.
     weights : np.ndarray | None, optional
         2D array representing the weights used for the variance-weighted convolution in the SNR calculation.
         If None (or False), no variance-weighting will be applied (the weights will be ones). If True, the weights will be computed as
@@ -491,26 +493,33 @@ def get_detlim_map(
         Wether the provided image_array2d is already a noise map. If True, the local noise estimation step will
         be skipped and the provided image will be used directly as noise map. This is useful if you want to provide
         a custom noise map, or avoid redundant computation. By default False.
-    n_sigmas : int, optional
-        The number of sigmas for the detection limit. By default 5. Simply a multiplicative factor.
-    
+
     Returns
     -------
-    np.ndarray
-        2D array representing the noise map of the image. This is the santard deviation of the signal estimator.
-    
+    float
+        The conversion factor from flux to SNR.
+
     Notes
     -----
     The signal estimator is defined as:
     ```
     S = convolve((W * I), PSF) = A (convolve(W, PSF**2)) if I = A PSF_shifted
     Var(S) = convolve((W^2 * Var(I)), PSF^2)
-    A_nsigmas = n_sigmas * noise_map / (convolve(W, PSF**2))
+    A_1sigma = noise_map / (convolve(W, PSF**2))
     ```
     with `W` the weights used (should correspond to 1/Var(I) for optimal SNR), `I` the input image and
-    `Var(I)` the square of the noise map.
-    
-    The image is expected to not contain any source, as this would bias the noise estimates.
+    `Var(I)` the square of the noise map. `A_1sigma` is the conversion factor from SNR to flux:
+    ```
+    SNR(injected_flux) = injected_flux / A_1sigma
+    ```
+    Here, A_1sigma is returned.
+
+    This coefficient, alongside the SNR map, can be used to measure fluxes and uncertainties of detected sources
+    from an SNR map. Indeed, the flux of a source can be measured as:
+    ```
+    flux = SNR * A_1sigma
+    sigma_flux = 1 * A_1sigma # since SNR sim N(0,1)
+    ```
     """
     # 1. Get kernel
     psf = _get_kernel(psf_or_filter)
@@ -531,18 +540,115 @@ def get_detlim_map(
         variance_weights = noise_map**(-2)
     else:
         variance_weights = weights
-    
-    # 4. Generate noise map (converts Jy/pixel to Jy)
+
+    # 4. Generate the signal noise map from the pixel noise map
     noise_map = get_noise_map(
         noise_map,
         psf_or_filter=psf,
         weights=variance_weights,
         input_is_noise_map=True
     )
-    # 5. Get detection limit map
     convolved_weights = fftconvolve(variance_weights, psf**2, mode='same')
-    detlim_map = n_sigmas * noise_map / convolved_weights
-    return detlim_map
+    return noise_map / convolved_weights
+
+
+def get_detlim_map(
+    image_array2d: np.ndarray,
+    psf_or_filter:np.ndarray|str,
+    weights: np.ndarray | bool | None = True,
+    input_is_noise_map: bool = False,
+    n_sigmas:int|list|np.ndarray = 5,
+    snr_map: np.ndarray = None,
+    method:Literal["frequentist", "bayesian"] = "bayesian"
+) -> np.ndarray:
+    """
+    Calculate the detection limit map for an image, for SNR calculations. 
+    
+    Parameters
+    ----------
+    image_array2d : np.ndarray
+        2D array representing the image. From this image, the local noise is estimated by calculating the
+        azimutal standard deviation profile.
+    psf_or_filter : np.ndarray or str
+        The PSF kernel used for the convolution in the SNR calculation. Will be automatically normalized to 1.
+    weights : np.ndarray | None, optional
+        2D array representing the weights used for the variance-weighted convolution in the SNR calculation.
+        If None (or False), no variance-weighting will be applied (the weights will be ones). If True, the weights will be computed as
+        the inverse of the local noise estimate (i.e., rp2d**(-2)). By default None.
+    input_is_noise_map : bool, optional
+        Wether the provided image_array2d is already a noise map. If True, the local noise estimation step will
+        be skipped and the provided image will be used directly as noise map. This is useful if you want to provide
+        a custom noise map, or avoid redundant computation. By default False.
+    n_sigmas : int | list, optional
+        The number of sigmas for the detection limit. By default 5. If several values are provided, the output will be a
+        three dimensional array.
+    snr_map : np.ndarray, optional
+        2D array representing the SNR map of the image. If provided, it will be used to compute upper limits on potential comapnions.
+        If None, the SNR map will be computed from the image and the noise map. By default None.
+    method : Literal["frequentist", "bayesian"], optional
+        The method to use for confidence intervals. By default "bayesian" (avoids getting negative upper limits with a prior,
+        which might happen with frequentist methods).
+
+    Returns
+    -------
+    np.ndarray
+        2D array representing the noise map of the image.
+    
+    Notes
+    -----
+    The signal estimator is defined as:
+    ```
+    S = convolve((W * I), PSF) = A (convolve(W, PSF**2)) if I = A PSF_shifted
+    Var(S) = convolve((W^2 * Var(I)), PSF^2)
+    A_1sigma = noise_map / (convolve(W, PSF**2))
+    ```
+    with `W` the weights used (should correspond to 1/Var(I) for optimal SNR), `I` the input image and
+    `Var(I)` the square of the noise map. `A_1sigma` is the conversion factor from SNR to flux:
+    ```
+    SNR(injected_flux) = injected_flux / A_1sigma
+    ```
+    """
+    n_sigmas_is_scalar = np.isscalar(n_sigmas)
+    n_sigmas = np.array(n_sigmas)
+
+    # 1. Get the conversion factor from flux to SNR
+    A_1sigma = flux2snr_factor(
+        image_array2d=image_array2d,
+        psf_or_filter=psf_or_filter,
+        weights=weights,
+        input_is_noise_map=input_is_noise_map
+    )
+
+    # 2. Get the SNR map if not provided
+    if snr_map is None:
+        snr_map = get_snr(
+            image_array2d=image_array2d,
+            psf_or_filter=psf_or_filter,
+            weights=weights
+        )
+
+    # 3. Frequentist method
+    if method == "frequentist":
+        out = A_1sigma * (n_sigmas.reshape(-1, 1, 1) + snr_map.reshape(1, *snr_map.shape))
+    
+    # 4. Bayesian method
+    elif method == "bayesian":
+        #alpha = norm.cdf(-n_sigmas).reshape(-1, 1, 1) # one-sided since upper limit
+        alpha = norm.sf(n_sigmas).reshape(-1, 1, 1) # one-sided since upper limit
+        out = A_1sigma * (
+            snr_map.reshape(1, *snr_map.shape) + norm.isf(alpha * norm.cdf(snr_map.reshape(1, *snr_map.shape)))
+        )
+
+    else:
+        raise ValueError(f"Unknown method: {method}. Must be 'frequentist' or 'bayesian'.")
+
+    # 5. Return correct number of dimensions
+    if n_sigmas_is_scalar:
+        return out[0]
+    else:
+        return out
+    
+    
     
     
 def get_detlim_curve(
@@ -605,71 +711,4 @@ def get_gaussian_kernel(
     return kernel
 
 
-
-
-# -------------------- #
-# !-- Custom Noise --! #
-# -------------------- #
-
-from scipy.signal import convolve2d
-
-def get_localstd_map(
-    image_array2d: np.ndarray,
-    image_for_mean: np.ndarray = None,
-    window_size: int = 15
-):
-    """
-    Instead of computing the azimutal std and projecting the resulting 1D profile,
-    tries to compute a local noise estimate by looking, over small patches of 
-    size `window_size`, the average distance from the azimutal mean.
-
-    Parameters
-    ----------
-    image_array2d : np.ndarray
-        2D array representing the image.
-    image_for_mean : np.ndarray, optional
-        2D array representing the image to be used for computing the azimutal mean.
-        If None, `image_array2d` is used. Put here a version of the image with sources
-        subtracted out. This doesn't impact result much though.
-    window_size : int, default=15
-        Size of the square window over which to compute the local noise estimate. Should be
-        about `lambda/D` in pixels, so this should more or less correspond to 2/3rd of the wavelength
-        in microns.
-
-    Returns
-    -------
-    np.ndarray
-        2D array representing the local noise estimate.
-    """
-    
-    assert window_size % 2 == 1, "Window size must be odd"
-    if image_for_mean is None:
-        image_for_mean = image_array2d
-    assert image_for_mean.shape == image_array2d.shape, "image_for_mean must have the same shape as image_array2d"
-    
-    # 1. Compute azimutal mean
-    r, azimutal_mean = get_radial_profile(
-        image_for_mean,
-        aggregate_func=np.nanmedian,
-    )
-    _, azimutal_mean2D = get_radial_profile_2D(r, azimutal_mean, image_array2d)
-
-    # 2. Subtract azimutal mean from image
-    residuals = image_array2d - azimutal_mean2D
-
-    # 3. Define the kernel mask
-    yy, xx = np.indices((window_size, window_size))
-    cy = (window_size - 1) // 2
-    cx = (window_size - 1) // 2
-
-    rr = np.sqrt((xx - cx)**2 + (yy - cy)**2)
-    circular_kernel = rr < window_size // 2
-    circular_kernel = circular_kernel.astype(float)
-    circular_kernel /= circular_kernel.sum()
-
-    # 4. Convolved squared residuals with kernel
-    squared_residuals = residuals**2
-    local_variance = convolve2d(squared_residuals, circular_kernel, mode='same', boundary='symm')
-    local_std = np.sqrt(local_variance)
-    return local_std
 
