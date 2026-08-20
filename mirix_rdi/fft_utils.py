@@ -164,9 +164,8 @@ def shift_image(image_array2d:np.ndarray, dx:float, dy:float, no_subpix:bool = F
     shifted_image = shifted_image.reshape(original_shape)
     return shifted_image
     
-    
 
-def rotate_image(image_array2d: np.ndarray, angle_deg: float) -> np.ndarray:
+def rotate_image(image_array2d: np.ndarray, angle_deg: float, keep_shape: bool = True, fill_value: float = np.nan) -> np.ndarray:
     """
     Rotate a 2D image by a given angle using cubic interpolation of pixels.
 
@@ -176,14 +175,23 @@ def rotate_image(image_array2d: np.ndarray, angle_deg: float) -> np.ndarray:
         2D array representing the image to be rotated.
     angle_deg : float
         Rotation angle in degrees. Positive values correspond to counter-clockwise rotation.
+    keep_shape : bool, optional
+        If True, the output image will have the same shape as the input image. If False
+        the output image will be resized to fit the entire rotated image, and missing
+        pixels will be filled with the specified fill_value. Default is True.
+    fill_value : float, optional
+        Value to fill in the missing pixels when keep_shape is False. Default is np.nan.
 
     Returns
     -------
     np.ndarray
         Rotated image as a 2D array.
     """
-    rotated_image = rotate(image_array2d, angle=-angle_deg, reshape=False, order=3, mode='reflect')
-    return rotated_image
+    from scipy.ndimage import rotate
+    return rotate(
+        image_array2d, angle=-angle_deg, reshape= not keep_shape, order=3, mode="constant", cval=fill_value, axes=(-2, -1)
+    )
+
 
 
 def apply_rdi(image_array2d:np.ndarray, reference_array2d:np.ndarray, mask: np.ndarray = None, allow_intercept:bool = True) -> np.ndarray:

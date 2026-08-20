@@ -1,7 +1,7 @@
 
 import numpy as np
 from oakley import Message
-from .fft_utils import shift_image, rotate_image, align_image, apply_rdi
+from .fft_utils import shift_image, rotate_image, align_image, apply_rdi, crop_to
 from .decorators import check_imports
 from oplanet import SFilter, get_star_coords
 import datetime
@@ -79,7 +79,36 @@ def remove_background_poly(image_array2d:np.ndarray, degree:int = 3) -> np.ndarr
     X, Y = rgrid.xx, rgrid.yy # shape (H, W)
     poly_model = np.sum([coeffs[k] * X_full**i * Y_full**j for k, (i, j) in enumerate(powers)], axis=0) # shape (H, W)
     return image_array2d - poly_model
-    
+
+def remove_medians_rot(image_array2d: np.ndarray, angle_deg: float = -33) -> np.ndarray:
+    """
+    Removes the median along an oblique axis by rotating the image (with function `rotate_image`),
+    computing the median along the horizontal axis, and rotating back. This is useful as some
+    MIRI observations sometimes have some reflection artifacts that produces big sinusoidal
+    oscillations along a diagonal axis. This function manages to remove them.
+
+    Parameters
+    ----------
+    image_array2d : np.ndarray
+        2D array representing the image.
+    angle_deg : float, optional
+        Angle in degrees to rotate the image for median subtraction, by default -33.
+    """
+    # 1. Rotate the image
+    rotated_image = rotate_image(image_array2d, angle_deg, keep_shape=False, fill_value=0)
+
+    # 2. Take the median
+    rotated_median_image = np.nanmedian(rotated_image, axis=1, keepdims=True).repeat(rotated_image.shape[1], axis=1)
+    if np.any(np.isnan(rotated_median_image)):
+        rotated_median_image = crop_to(rotated_median_image, np.array(rotated_median_image.shape[-2:])-2)
+
+    # 3. Rotate back
+    unrotated_median_image = rotate_image(rotated_median_image, -angle_deg, keep_shape=False, fill_value=0)
+
+    # 4. Crop to original shape
+    unrotated_median_image = crop_to(unrotated_median_image, image_array2d.shape[-2:])
+    # 5. Subtract and return
+    return image_array2d - unrotated_median_image
     
 
 

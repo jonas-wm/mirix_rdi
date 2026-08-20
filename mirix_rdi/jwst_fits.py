@@ -1,6 +1,4 @@
 
-
-from mailbox import Message
 import os
 from oakley import *
 from astropy.io import fits
@@ -811,6 +809,25 @@ class JFits:
             lambda data: remove_background_2dquantiles(data, quantile=quantile),
             on_extensions=['SCI']
         )
+
+    def remove_medians_rot(self, angle_deg:float = -33):
+        """
+        Removes the median along an oblique axis by rotating the image (with function `rotate_image`),
+        computing the median along the horizontal axis, and rotating back. This is useful as some
+        MIRI observations sometimes have some reflection artifacts that produces big sinusoidal
+        oscillations along a diagonal axis. This function manages to remove them.
+    
+        Parameters
+        ----------
+        angle_deg : float, optional
+            Angle in degrees to rotate the image for median subtraction, by default -33.
+        """
+        from .bkgsub_utils import remove_medians_rot
+        self.apply(
+            lambda data: remove_medians_rot(data, angle_deg=angle_deg),
+            on_extensions=['SCI']
+        )
+        
     
     def apply_parity_flat(self):
         """
@@ -986,7 +1003,8 @@ class JFits:
 
     def align2north(
         self,
-        image_array2d: np.ndarray
+        image_array2d: np.ndarray,
+        rotation_angle_deg: float = None
     ) -> np.ndarray:
         """
         Rotates the image, assumed to have the same orientation as the present `JFits` object,
@@ -994,9 +1012,19 @@ class JFits:
         `JFits` object.
 
         Can be an image of any dimension, only the last two dimensions will be rotated.
+
+        Parameters
+        ----------
+        image_array2d: np.ndarray
+            The image to rotate, assumed to have the same orientation as the present `JFits` object.
+        rotation_angle_deg: float, optional
+            The rotation angle in degrees to apply. If None, the rotation angle will be computed from
+            the WCS of the present `JFits` object. This is implemented to allow for a custom rotation
+            angle.
         """
         from scipy.ndimage import rotate
-        rotation_angle_deg = np.degrees(self._get_rotation_angle())
+
+        rotation_angle_deg = np.degrees(self._get_rotation_angle()) if rotation_angle_deg is None else rotation_angle_deg
         return rotate(
             image_array2d,
             rotation_angle_deg,

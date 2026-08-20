@@ -5,6 +5,7 @@ from .bkgobj_utils import extend_mask, find_sources, fill_areas_with_rotations, 
 from .bkgsub_utils import remove_background, remove_background_poly, remove_background_2dquantiles
 from .bkgsub_utils import get_jwst_background, get_photon_noise
 from .bkgsub_utils import apply_parity_flat
+from .bkgsub_utils import remove_medians_rot
 
 # 2. Conversion utils
 from .conversion_utils import arcsec2rad, rad2arcsec, convert_wm2m_to_jy, convert_jy_to_wm2m, convert_Mjysr_to_jypxl
