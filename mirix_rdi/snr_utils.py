@@ -474,7 +474,8 @@ def flux2snr_factor(
     psf_or_filter:np.ndarray|str,
     weights: np.ndarray | bool | None = True,
     input_is_noise_map: bool = False,
-) -> float:
+    scale: float = 1.0,
+) -> np.ndarray:
     """
     Returns the conversion factor from flux to SNR.
 
@@ -493,10 +494,14 @@ def flux2snr_factor(
         Wether the provided image_array2d is already a noise map. If True, the local noise estimation step will
         be skipped and the provided image will be used directly as noise map. This is useful if you want to provide
         a custom noise map, or avoid redundant computation. By default False.
+    scale : float, optional
+        Sometimes, the computed SNR map is biased by correlated noise (for instance the detector response or the image processing).
+        In this case, the SNR map should be corrected by applying a scaling factor and an additive offset (see `get_snr_correction` for details).
+        The resulting SNR map has a different SNR to flux conversion factor, which is corrected by this function.
 
     Returns
     -------
-    float
+    np.ndarray
         The conversion factor from flux to SNR.
 
     Notes
@@ -549,7 +554,11 @@ def flux2snr_factor(
         input_is_noise_map=True
     )
     convolved_weights = fftconvolve(variance_weights, psf**2, mode='same')
-    return noise_map / convolved_weights
+    A_1sigma = noise_map / convolved_weights
+
+    # 5. Apply the SNR correction if needed
+    A_1sigma_corrected = A_1sigma * scale
+    return A_1sigma_corrected
 
 
 def get_detlim_map(
@@ -559,7 +568,8 @@ def get_detlim_map(
     input_is_noise_map: bool = False,
     n_sigmas:int|list|np.ndarray = 5,
     snr_map: np.ndarray = None,
-    method:Literal["frequentist", "bayesian"] = "bayesian"
+    method:Literal["frequentist", "bayesian"] = "bayesian",
+    scale: float = None,
 ) -> np.ndarray:
     """
     Calculate the detection limit map for an image, for SNR calculations. 
@@ -588,6 +598,12 @@ def get_detlim_map(
     method : Literal["frequentist", "bayesian"], optional
         The method to use for confidence intervals. By default "bayesian" (avoids getting negative upper limits with a prior,
         which might happen with frequentist methods).
+    scale : float, optional
+        Sometimes, the computed SNR map is biased by correlated noise (for instance the detector response or the image processing).
+        In this case, the SNR map should be corrected by applying a scaling factor and an additive offset (see `get_snr_correction` for details).
+        The resulting SNR map has a different SNR to flux conversion factor, which changes the detection limit. This parameter allows to correct for this effect.
+        If None, no correction will be applied. By default None. If provided, the snr_map should be provided as well, and should be the corrected SNR map
+        (i.e., after applying the scale and offset).
 
     Returns
     -------
@@ -608,6 +624,11 @@ def get_detlim_map(
     SNR(injected_flux) = injected_flux / A_1sigma
     ```
     """
+    if scale is not None:
+        assert snr_map is not None, "If scale is provided, the snr_map must be provided as well, and should be the corrected SNR map (i.e., after applying the scale and offset)."
+    else:
+        scale = 1
+
     n_sigmas_is_scalar = np.isscalar(n_sigmas)
     n_sigmas = np.array(n_sigmas)
 
@@ -642,7 +663,10 @@ def get_detlim_map(
     else:
         raise ValueError(f"Unknown method: {method}. Must be 'frequentist' or 'bayesian'.")
 
-    # 5. Return correct number of dimensions
+    # 5. Apply the SNR correction if needed
+    out = out * scale
+
+    # 6. Return correct number of dimensions
     if n_sigmas_is_scalar:
         return out[0]
     else:
@@ -653,26 +677,45 @@ def get_detlim_map(
     
 def get_detlim_curve(
     detlim_map: np.ndarray,
+    detlim_Nsigma: int = 5,
+    completeness: float = 0.95,
     pixel2arcsec: float = 0.11,
 ) -> tuple[np.ndarray, np.ndarray]:
     """
-    Performs a simple azimutal median to get a 1D detection limit curve.
+    Converts a 2D detection limit map into a 1D detection limit curve at a given completeness
+    (meaning that for a planet injected at a given radius and the detection limit, it will be above 
+    the detection limit N_sigma used to compute the detlim_map in completeness fraction of the cases).
 
     Parameters
     ----------
     detlim_map : np.ndarray
-        2D array representing the detection limit map of the image. This is the santard deviation of the signal estimator.
+        2D array representing the detection limit map of the image. This is the standard deviation of the signal estimator.
+    detlim_Nsigma : int, optional
+        The number of sigmas used to compute the detection limit map. By default 5.
+    completeness : float, optional
+        The completeness level for the detection limit curve. By default 0.95 (95% completeness).
+    pixel2arcsec : float, optional
+        Pixel scale (in arcseconds/pixel) to convert pixel radii to arcseconds (default is 0.11).
+        Has no other purpose.
     
     Returns
     -------
     tuple[np.ndarray, np.ndarray]
         radii and corresponding detection limit values.
+    
+    Notes
+    -----
+    In order to constrain the actual presence of a planet, you should use 2D maps and not 1D curves.
+    If you really need 1D curves, take the azimutal max of the 2D map, where here we take an upscaled
+    azimutal median (in order not to be biased by the presence of a source).
     """
-    return get_radial_profile(
+    r, azimutal_median = get_radial_profile(
         detlim_map,
         aggregate_func=np.nanmedian,
         pixel2arcsec=pixel2arcsec
     )
+    factor = (1 + norm.ppf(completeness) / detlim_Nsigma)
+    return r, azimutal_median * factor
 
 
 # -------------------- #
