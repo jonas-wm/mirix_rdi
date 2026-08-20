@@ -708,6 +708,9 @@ def get_detlim_curve(
     In order to constrain the actual presence of a planet, you should use 2D maps and not 1D curves.
     If you really need 1D curves, take the azimutal max of the 2D map, where here we take an upscaled
     azimutal median (in order not to be biased by the presence of a source).
+
+    With a completeness of 50%, you get the usual 5-sigma detection limit (to use for sensitivity evaluations
+    only).
     """
     r, azimutal_median = get_radial_profile(
         detlim_map,
