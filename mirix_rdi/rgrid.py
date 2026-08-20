@@ -381,6 +381,9 @@ class RGrid:
         symmetric_colorbar:bool = False,
         circle_inner:float = None,
         circle_outer:float = None,
+        fqpm_width:float = None,
+        fqpm_angle:float = -4.835,
+        lw:float = 1.5
     ):
         """
         Plots on the current ax the value of the input array
@@ -421,6 +424,13 @@ class RGrid:
         circle_inner: float, optional
             If set, draws a circle of the specified radius on the plot and hides the rest of the image.
             In the same units as the grid.
+        fqpm_width: float, optional
+            If set, draws a FQPM pattern on the plot with the specified width. The width is in the same units as the grid.
+        fqpm_angle: float, optional
+            Rotates the FQPM pattern by the specified angle in degrees.
+            Defaults to -4.835 degrees, which is the angle of the FQPM for JWST MIRI. 
+        lw: float, optional
+            Line width for the FQPM pattern and the circles. Defaults to 1.5.
         """
         if image.ndim > 2:
             # squeeze extra dimensions, if any
@@ -499,46 +509,112 @@ class RGrid:
             )
         if colorbar_label is not None:
             plt.colorbar(label=colorbar_label, shrink=colorbar_shrink, pad=colorbar_pad)
-        
-        from matplotlib.patches import Circle
+
+
+        # --------------------- #
+        # !-- Fancy Patches --! #
+        # --------------------- #
+
+        xmin, xmax = plt.xlim()
+        ymin, ymax = plt.ylim()
+        plt.xlim(xmin, xmax)
+        plt.ylim(ymin, ymax)
+
+        from matplotlib.patches import Circle, Rectangle, Wedge
+        circle_outer_patch, circle_outer_patch_edge = None, None
+        circle_inner_patch_face, circle_inner_patch_edge = None, None
+        rectangle_1_face, rectangle_2_face, rectangle_1_edge, rectangle_2_edge = None, None, None, None
+        doughnut = None
+        ax = plt.gca()
+
         if circle_outer is not None:
-            ax = plt.gca()
             # Draw black circle contour
-            circle = Circle(
-                (0, 0),
-                circle_outer,
-                fill=False,
-                edgecolor='black',
-                linewidth=1.5,
-                zorder=10
+            circle_outer_patch = Circle(
+                (0, 0), circle_outer, fill=False,
+                edgecolor='black', linewidth=lw,
             )
-            ax.add_patch(circle)
-            mesh.set_clip_path(circle)
+            ax.add_patch(circle_outer_patch)
+            mesh.set_clip_path(circle_outer_patch) # hide heatmap outside the circle
 
+            # Set limits accordingly
             outer_circle = 1.22 * circle_outer
-            ax.set_xlim(-outer_circle, outer_circle)
-            ax.set_ylim(-outer_circle, outer_circle)
+            ax.set_xlim(max(-outer_circle, xmin), min(outer_circle, xmax))
+            ax.set_ylim(max(-outer_circle, ymin), min(outer_circle, ymax))
 
-            ax.spines["top"].set_visible(False)
-            ax.spines["right"].set_visible(False)
+            # Hide top and right spines if the circle is fully visible
+            if xmax >= outer_circle / 1.22 and ymax >= outer_circle / 1.22:
+                ax.spines["top"].set_visible(False)
+                ax.spines["right"].set_visible(False)
             
         if circle_inner is not None:
-            ax = plt.gca()
             # Draw black circle contour
-            circle = Circle(
-                (0, 0),
-                circle_inner,
-                fill=True,
-                facecolor='white',
-                edgecolor='black',
-                linewidth=1.5,
-                zorder=10
+            circle_inner_patch_face = Circle(
+                (0, 0), circle_inner, fill=True,
+                facecolor='white', edgecolor='none',
+                linewidth=lw,
             )
-            ax.add_patch(circle)   
+            circle_inner_patch_edge = Circle(
+                (0, 0), circle_inner, fill=True,
+                facecolor='none', edgecolor='black',
+                linewidth=lw * 2,
+            )
+
+        if fqpm_width is not None:
+            if circle_outer is None:
+                circle_outer = max(np.abs(xmax - xmin), np.abs(ymax - ymin))
+
+            rectangle_width = circle_outer * 2.2
+            rectangle_height = fqpm_width
+            
+            rectangle_1_edge = Rectangle(
+                (-rectangle_width / 2, -rectangle_height / 2), rectangle_width, rectangle_height,
+                facecolor="none", edgecolor="black",
+                angle = fqpm_angle, rotation_point="center",
+                linewidth=lw * 2
+            )
+            rectangle_1_face = Rectangle(
+                (-rectangle_width / 2, -rectangle_height / 2), rectangle_width, rectangle_height,
+                facecolor="white", edgecolor="none",
+                angle = fqpm_angle, rotation_point="center",
+                linewidth=lw
+            )
+
+            rectangle_2_edge = Rectangle(
+                (-rectangle_width / 2, -rectangle_height / 2), rectangle_width, rectangle_height,
+                facecolor="none", edgecolor="black",
+                angle = fqpm_angle + 90, rotation_point="center",
+                linewidth=lw * 2,
+            )
+            rectangle_2_face = Rectangle(
+                (-rectangle_width / 2, -rectangle_height / 2), rectangle_width, rectangle_height,
+                facecolor="white", edgecolor="none",
+                angle = fqpm_angle + 90, rotation_point="center",
+                linewidth=lw
+            )
+
+            doughnut = Wedge(
+                (0, 0), 2 * circle_outer, 0, 360, width=circle_outer,
+                facecolor="white", edgecolor="none"
+            )
+
+            circle_outer_patch_edge = Circle(
+                (0, 0), circle_outer, fill=False,
+                edgecolor='black', facecolor='none',
+                linewidth=lw * 2,
+            )
+
+        for patch in [
+            circle_outer_patch, circle_outer_patch_edge, circle_inner_patch_edge,
+            rectangle_1_edge, rectangle_2_edge, rectangle_1_face, rectangle_2_face,
+            circle_inner_patch_face, doughnut
+        ]:
+            if patch is not None:
+                ax.add_patch(patch)
             
         plt.xlabel(f"x [{self.unit}]")
         plt.ylabel(f"y [{self.unit}]")
         plt.gca().set_aspect('equal', adjustable='box')
+
 
 
     @staticmethod
