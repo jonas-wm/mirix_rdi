@@ -6,7 +6,7 @@ from typing import Literal
 from .conversion_utils import arcsec2rad, rad2arcsec
 import matplotlib.pyplot as plt
 from oakley import *
-from matplotlib.colors import LogNorm
+from matplotlib.colors import LogNorm, SymLogNorm, Normalize as Norm
 from matplotlib.animation import FuncAnimation
 
     
@@ -374,8 +374,14 @@ class RGrid:
         vmin:float = None,
         vmax:float = None,
         log_scale:bool = None,
+        symlog_threshold:float = None,
         colorbar_label:str = None,
-        colormap:Literal['viridis', 'plasma', 'inferno', 'magma', 'cividis', 'hsv', 'bwr'] = 'cividis',
+        colormap:Literal[
+            'viridis', 'plasma', 'inferno', 'magma', 'cividis', # perceptually uniform
+            'hsv', # cyclic (for phase maps for instance)
+            'bwr', # blue red diverging (for difference maps for instance)
+            'rainbow', 'jet', 'turbo', 'nipy_spectral' # non uniform, not recommended
+        ] = 'cividis',
         colorbar_shrink:float = 1.0,
         colorbar_pad:float = 0.02,
         symmetric_colorbar:bool = False,
@@ -409,6 +415,9 @@ class RGrid:
             Whether to use a logarithmic scale for the colorbar. If not set, it will be set to True if the ratio between vmax and vmin is greater than 1e3,
             and False otherwise.
             Defaults to None.
+        symlog_threshold: float, optional
+            Threshold for the symmetric logarithmic scale. Only used if log_scale is True.
+            Defaults to None (no symlog).
         colorbar_label: str, optional
             Label to use for the colorbar. If not set, no colorbar will be displayed.
             Defaults to None.
@@ -496,17 +505,19 @@ class RGrid:
                 vmin, vmax = min(vmin, vmax), max(vmin, vmax)  # ensure vmin < vmax
         
         Z = image
-        # 2. Create the plot
-        if log_scale:
-            mesh = plt.pcolormesh(
-                self.x, self.y, Z, shading='auto',
-                cmap=colormap, norm=LogNorm(vmin=vmin, vmax=vmax)
-            )
+
+        if symlog_threshold is not None and log_scale:
+            norm = SymLogNorm(linthresh=symlog_threshold, vmin=vmin, vmax=vmax)
+        elif log_scale:
+            norm = LogNorm(vmin=vmin, vmax=vmax)
         else:
-            mesh = plt.pcolormesh(
-                self.x, self.y, Z, shading='auto',
-                cmap=colormap, vmin=vmin, vmax=vmax
-            )
+            norm = Norm(vmin=vmin, vmax=vmax)
+
+        mesh = plt.pcolormesh(
+            self.x, self.y, Z, shading='auto',
+            cmap=colormap, norm=norm
+        )
+        
         if colorbar_label is not None:
             plt.colorbar(label=colorbar_label, shrink=colorbar_shrink, pad=colorbar_pad)
 
@@ -875,8 +886,14 @@ def plot_image2d(
     vmin:float = None,
     vmax:float = None,
     log_scale:bool = None,
+    symlog_threshold:float = None,
     colorbar_label:str = 'Flux [Jy/pixel]',
-    colormap:Literal['viridis', 'plasma', 'inferno', 'magma', 'cividis', 'bwr', 'hsv'] = 'cividis',
+    colormap:Literal[
+        'viridis', 'plasma', 'inferno', 'magma', 'cividis', # perceptually uniform
+        'hsv', # cyclic (for phase maps for instance)
+        'bwr', # blue red diverging (for difference maps for instance)
+        'rainbow', 'jet', 'turbo', 'nipy_spectral' # non uniform, not recommended
+    ] = 'cividis',
     colorbar_shrink:float = 1.0,
     colorbar_pad:float = 0.02,
     symmetric_colorbar:bool = False,
@@ -912,6 +929,9 @@ def plot_image2d(
         Whether to use a logarithmic scale for the colorbar. If not set, it will be set to True if the ratio between vmax and vmin is greater than 1e3,
         and False otherwise.
         Defaults to None.
+    symlog_threshold: float, optional
+        Threshold for the symmetric logarithmic scale. Only used if log_scale is True.
+        Defaults to None (no symlog).
     colorbar_label: str, optional
         Label to use for the colorbar. If not set, no colorbar will be displayed.
         Defaults to None.
@@ -954,6 +974,7 @@ def plot_image2d(
         vmin=vmin,
         vmax=vmax,
         log_scale=log_scale,
+        symlog_threshold=symlog_threshold,
         colorbar_label=colorbar_label,
         colormap=colormap,
         colorbar_shrink=colorbar_shrink,
