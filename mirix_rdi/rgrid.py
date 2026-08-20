@@ -882,6 +882,9 @@ def plot_image2d(
     symmetric_colorbar:bool = False,
     circle_inner:float = None,
     circle_outer:float = None,
+    fqpm_width: float = None,
+    fqpm_angle: float = -4.835,
+    lw: float = 1.5,
     pixel2arcsec: float = 0.11,
     distance_pc: float = None
 ):
@@ -926,6 +929,13 @@ def plot_image2d(
     circle_outer: float, optional
         If set, draws a circle of the specified outer radius on the plot and hides the rest of the image.
         In arcseconds.
+    fqpm_width: float, optional
+        If set, draws a FQPM pattern on the plot with the specified width. The width is in the same units as the grid.
+    fqpm_angle: float, optional
+        Rotates the FQPM pattern by the specified angle in degrees.
+        Defaults to -4.835 degrees, which is the angle of the FQPM for JWST MIRI. 
+    lw: float, optional
+        Line width for the FQPM pattern and the circles. Defaults to 1.5.
     pixel2arcsec: float, optional
         Pixel scale in arcseconds. Defaults to 0.11.
     distance_pc: float, optional
@@ -950,7 +960,10 @@ def plot_image2d(
         colorbar_pad=colorbar_pad,
         symmetric_colorbar=symmetric_colorbar,
         circle_inner=circle_inner,
-        circle_outer=circle_outer
+        circle_outer=circle_outer,
+        fqpm_width=fqpm_width,
+        fqpm_angle=fqpm_angle,
+        lw=lw
     )
 
 
