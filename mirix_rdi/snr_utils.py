@@ -7,7 +7,7 @@ from .psf_utils import get_psf
 from oakley import *
 from .fft_utils import shift_image, find_star_position
 from .rgrid import RGrid
-from scipy.stats import norm
+from scipy.stats import norm, t as student_t
 from typing import Literal
 
 
@@ -107,49 +107,6 @@ def get_radial_profile(
     
 
 
-
-    rgrid = RGrid.from_image(image_array2d).to_pixel()
-    # 1. Get radial distance value for each pixel
-    R = rgrid.rr * pixel2arcsec  # in arcseconds or pixels
-    bin_size = bin_size * pixel2arcsec # convert to arcseconds
-    # depending on what is in input
-    
-    # 2. Sort pixels by radius
-    r_flat = R.flatten()
-    img_flat = image_array2d.flatten()
-    sort_indices = np.argsort(r_flat)
-    r_sorted = r_flat[sort_indices]
-    img_sorted = img_flat[sort_indices]
-    
-    # stop r_sorted at edge of image
-    x_arr, y_arr = rgrid.xx * pixel2arcsec, rgrid.yy * pixel2arcsec
-    r_image_edge = np.min([np.abs(x_arr).max(), np.abs(y_arr).max()])  # in arcseconds
-    if stop_at_edge:
-        max_r = r_image_edge
-    else:
-        max_r = r_sorted[-1]
-    
-    
-    # 3. Define radial bins
-    if r_array is None:
-        r_bins = np.arange(
-            0, max_r, bin_size 
-        )
-    else:
-        r_bins = r_array
-    r_bin_centers = 0.5 * (r_bins[:-1] + r_bins[1:])
-    
-    # 4. Compute radial profile
-    radial_profile = [
-        aggregate_func(
-            img_sorted[
-                (r_sorted >= r_bin_left) & (r_sorted < r_bin_right)
-            ]
-        ) for r_bin_left, r_bin_right in zip(r_bins[:-1], r_bins[1:])
-    ]
-    return r_bin_centers, np.array(radial_profile)
-
-
 def get_radial_profile_2D(r_arcsec:np.ndarray, profile_1d:np.ndarray, image_array2d:np.ndarray, pixel2arcsec:float = 0.11) -> tuple[np.ndarray, np.ndarray]:
     """
     Create a 2D radial profile image from a 1D radial profile. This can be applied to contrast curves.
@@ -195,7 +152,7 @@ def get_noise_map(
     psf_or_filter:np.ndarray|str,
     target_mask:np.ndarray = None,
     weights: np.ndarray | None = True,
-    input_is_noise_map: bool = False
+    nanmedstd_switch: int = 200
 ) -> np.ndarray:
     """
     Calculate the noise map for an image, for SNR calculations. 
@@ -214,11 +171,16 @@ def get_noise_map(
         2D array representing the weights used for the variance-weighted convolution in the SNR calculation.
         If None (or False), no variance-weighting will be applied (the weights will be ones). If True, the weights will be computed as
         the inverse of the local noise estimate (i.e., rp2d**(-2)). By default None.
-    input_is_noise_map : bool, optional
-        Wether the provided image_array2d is already a noise map. If True, the local noise estimation step will
-        be skipped and the provided image will be used directly as noise map. This is useful if you want to provide
-        a custom noise map, or avoid redundant computation. By default False.
+    nanmedstd_switch : int, optional
+        Minimal number of pixels in the azimutal bin to use `nanmedstd` instead of `np.nanstd`. By default 400.
+        Internally, the code uses `nanmedstd` to compute the local noise estimate instead of `np.nanstd`. However, if the number of pixels
+        in the azimutal bin is very small, the uncertainty on `nanmedstd` is slightly different from the uncertainty on `np.nanstd`, and hence
+        a SNR defined with `nanmedstd` will exhibit heavier tails, and thus the N_sigma detection limits would need to be upscaled. Hence, we
+        have two options: use `nanmedstd` and upscale it, or use `np.nanstd` but be biased by the presence of astrophysical sources. The solution
+        is to use `nanstd` at small separations (there is quite little chance of having a source there) and `nanmedstd` at large separations (the annulus
+        is bigger, has more pixels, and thus the difference between `nanmedstd` and `nanstd` behavior is negligible).
     
+
     Returns
     -------
     np.ndarray
@@ -234,31 +196,39 @@ def get_noise_map(
     with `W` the weights used (should correspond to 1/Var(I) for optimal SNR), `I` the input image and
     `Var(I)` the square of the noise map.
     In this function, `Var(S)` is computed.
+
+    FYI for the nanmedstd switch, at 5 sigmas, 100 pixels in the annulus should lead to a 8% correction.
+    And 200 pixels should lead to a 4% correction. This was measured with 1e8 draws from a normal distribution.
+    200 pixels should correspond to about 1 arcsecond (because of the way i define bins).
     """
     if target_mask is None:
         target_mask = np.zeros_like(image_array2d, dtype=bool)
     
     # 1. Get kernel
     psf = _get_kernel(psf_or_filter)
+
+    # 2. Count number of pixels in bins
+    r, rp_count = get_radial_profile(np.where(target_mask | np.isnan(image_array2d), 0, 1), aggregate_func=np.sum, bin_size = 3, bin_subdivision=3)
     
-    # 2. Get local noise estimate
-    if input_is_noise_map:
-        rp2d = image_array2d
-    else:
-        r, rp = get_radial_profile(np.where(target_mask, np.nan, image_array2d), aggregate_func=nanmedstd, bin_size = 3)
-        r, rp2d = get_radial_profile_2D(r, rp, image_array2d) # rp2d is sigma
+    # 3. Get local noise estimate
+    r, rp_std = get_radial_profile(np.where(target_mask, np.nan, image_array2d), aggregate_func=np.nanstd, bin_size = 3, bin_subdivision=3)
+    r, rp_medstd = get_radial_profile(np.where(target_mask, np.nan, image_array2d), aggregate_func=nanmedstd, bin_size = 3, bin_subdivision=3)
+    rp = np.where(rp_count < nanmedstd_switch, rp_std, rp_medstd)  # use nanstd at low pixel counts, nanmedstd at high pixel counts
+    _, rp2d = get_radial_profile_2D(r, rp, image_array2d) # rp2d is sigma
     
-    # 3. Get the weights for the variance-weighted convolution
+    # 4. Get the weights for the variance-weighted convolution
     if weights is None or weights is False:
         variance_weights = np.ones_like(image_array2d)
     elif weights is True:
-        variance_weights = rp2d**(-2)
+        _, rp2d_medstd = get_radial_profile_2D(r, rp_medstd, image_array2d) # for weights (i don't care about statistics here, just weighting)
+        variance_weights = rp2d_medstd**(-2)
     else:
         variance_weights = weights
         
-    # 4. Generate noise map by convolving local noise with PSF
+    # 5. Generate noise map by convolving local noise with PSF
     variance_map = rp2d**2
     noise_map = np.sqrt(fftconvolve(variance_weights**2 * variance_map, psf**2, mode='same'))
+
     return noise_map
 
 
@@ -347,7 +317,8 @@ def get_snr(
     image_array2d: np.ndarray,
     psf_or_filter:np.ndarray|str,
     target_mask:np.ndarray = None,
-    weights: np.ndarray | bool | None = True
+    weights: np.ndarray | bool | None = True,
+    nanmedstd_switch: int = 400
 ):
     """
     Calculate the SNR map of an image (residuals).
@@ -369,6 +340,14 @@ def get_snr(
         2D array representing the weights used for the variance-weighted convolution in the SNR calculation.
         If None (or False), no variance-weighting will be applied (the weights will be ones). If True, the weights will be computed as
         the inverse of the local noise estimate (i.e., rp2d**(-2)), which is the mathematical optimal choice. By default True.
+    nanmedstd_switch : int, optional
+        Minimal number of pixels in the azimutal bin to use `nanmedstd` instead of `np.nanstd`. By default 400.
+        Internally, the code uses `nanmedstd` to compute the local noise estimate instead of `np.nanstd`. However, if the number of pixels
+        in the azimutal bin is very small, the uncertainty on `nanmedstd` is slightly different from the uncertainty on `np.nanstd`, and hence
+        a SNR defined with `nanmedstd` will exhibit heavier tails, and thus the N_sigma detection limits would need to be upscaled. Hence, we
+        have two options: use `nanmedstd` and upscale it, or use `np.nanstd` but be biased by the presence of astrophysical sources. The solution
+        is to use `nanstd` at small separations (there is quite little chance of having a source there) and `nanmedstd` at large separations (the annulus
+        is bigger, has more pixels, and thus the difference between `nanmedstd` and `nanstd` behavior is negligible).
     
     Returns
     -------
@@ -389,7 +368,7 @@ def get_snr(
     
     """
     signal_map = get_signal_map(image_array2d, psf_or_filter, target_mask, weights)
-    noise_map = get_noise_map(image_array2d, psf_or_filter, target_mask, weights)
+    noise_map = get_noise_map(image_array2d, psf_or_filter, target_mask, weights, nanmedstd_switch=nanmedstd_switch)
     snr_map = signal_map / noise_map
     return snr_map
 
@@ -473,7 +452,6 @@ def flux2snr_factor(
     image_array2d: np.ndarray,
     psf_or_filter:np.ndarray|str,
     weights: np.ndarray | bool | None = True,
-    input_is_noise_map: bool = False,
     scale: float = 1.0,
 ) -> np.ndarray:
     """
@@ -490,10 +468,6 @@ def flux2snr_factor(
         2D array representing the weights used for the variance-weighted convolution in the SNR calculation.
         If None (or False), no variance-weighting will be applied (the weights will be ones). If True, the weights will be computed as
         the inverse of the local noise estimate (i.e., rp2d**(-2)). By default None.
-    input_is_noise_map : bool, optional
-        Wether the provided image_array2d is already a noise map. If True, the local noise estimation step will
-        be skipped and the provided image will be used directly as noise map. This is useful if you want to provide
-        a custom noise map, or avoid redundant computation. By default False.
     scale : float, optional
         Sometimes, the computed SNR map is biased by correlated noise (for instance the detector response or the image processing).
         In this case, the SNR map should be corrected by applying a scaling factor and an additive offset (see `get_snr_correction` for details).
@@ -533,10 +507,7 @@ def flux2snr_factor(
     r, rp = get_radial_profile(image_array2d, aggregate_func=nanmedstd, bin_size = 3)
     r, rp2d = get_radial_profile_2D(r, rp, image_array2d) # rp2d is sigma
     
-    if input_is_noise_map:
-        noise_map = image_array2d
-    else:
-        noise_map = rp2d
+    noise_map = rp2d
 
     # 3. Get the weights for the variance-weighted convolution
     if weights is None or weights is False:
@@ -551,7 +522,6 @@ def flux2snr_factor(
         noise_map,
         psf_or_filter=psf,
         weights=variance_weights,
-        input_is_noise_map=True
     )
     convolved_weights = fftconvolve(variance_weights, psf**2, mode='same')
     A_1sigma = noise_map / convolved_weights
@@ -565,7 +535,6 @@ def get_detlim_map(
     image_array2d: np.ndarray,
     psf_or_filter:np.ndarray|str,
     weights: np.ndarray | bool | None = True,
-    input_is_noise_map: bool = False,
     n_sigmas:int|list|np.ndarray = 5,
     snr_map: np.ndarray = None,
     method:Literal["frequentist", "bayesian"] = "bayesian",
@@ -585,10 +554,6 @@ def get_detlim_map(
         2D array representing the weights used for the variance-weighted convolution in the SNR calculation.
         If None (or False), no variance-weighting will be applied (the weights will be ones). If True, the weights will be computed as
         the inverse of the local noise estimate (i.e., rp2d**(-2)). By default None.
-    input_is_noise_map : bool, optional
-        Wether the provided image_array2d is already a noise map. If True, the local noise estimation step will
-        be skipped and the provided image will be used directly as noise map. This is useful if you want to provide
-        a custom noise map, or avoid redundant computation. By default False.
     n_sigmas : int | list, optional
         The number of sigmas for the detection limit. By default 5. If several values are provided, the output will be a
         three dimensional array.
@@ -636,8 +601,7 @@ def get_detlim_map(
     A_1sigma = flux2snr_factor(
         image_array2d=image_array2d,
         psf_or_filter=psf_or_filter,
-        weights=weights,
-        input_is_noise_map=input_is_noise_map
+        weights=weights
     )
 
     # 2. Get the SNR map if not provided
@@ -758,3 +722,71 @@ def get_gaussian_kernel(
 
 
 
+# ------------------------------- #
+# !-- Small Sample Statistics --! #
+# ------------------------------- #
+
+def _get_small_sample_correction(N_eff: int, N_sigmas: int = 5) -> float:
+    """
+    Returns the small sample correction factor for a given number of effective samples and a given number of sigmas.
+
+    Parameters
+    ----------
+    N_eff : int
+        The effective number of independent samples. e.g. the number of pixels in an annulus (prior to convolution),
+        or the number of FWHM-sized apertures in an annulus (after convolution).
+    N_sigmas : int, optional
+        The number of sigmas for the detection limit. By default 5.
+    
+    Returns
+    -------
+    float
+        The small sample correction factor to apply to the detection limit. Multiply the N_sigma detection limit by
+        this factor to get the corrected detection limit.
+    
+    Notes
+    -----
+    The small sample correction factor is computed using the formula from Mawet et al. (2014).
+    """
+    # 1. Compute the equivalent false positive rate for a Gaussian distribution
+    fpr = norm.sf(N_sigmas)  # one-sided since upper limit
+
+    # 2. Find the number of stds for a Student's t-distribution with N_eff-1 degrees of freedom
+    t_value = student_t.isf(fpr, df=N_eff - 1)  # one-sided since upper limit
+
+    # 3. Additional factor that i don't remember where is comes from
+    additional_factor = np.sqrt(1 + 1 / N_eff)
+
+    return t_value * additional_factor / N_sigmas
+
+def get_small_sample_correction_map(image_array2d: np.ndarray, N_sigmas: int = 5, npix_per_element: int = 1) -> np.ndarray:
+    """
+    Counts how many pixels were used to compute the noise map. Returns the ratio between the
+    5 sigma limit assuming gaussian distribution and the 5 sigma limit assuming Student's
+    t-distribution with N_eff-1 degrees of freedom. In other words, 
+    `treshold = N_sigmas*get_small_sample_correction_map()` returns the treshold to claim
+    a detection. And `detection_limit_true = detection_limit_gaussian_nsigma*get_small_sample_correction_map()`
+    returns the true detection limit.
+
+    Parameters
+    ----------
+    image_array2d : np.ndarray
+        2D array representing the image. On this image, the annuli are defined, and the number of pixels in each annulus is counted.
+    N_sigmas : int, optional
+        The detection treshold in SNR units. By default 5.
+        Corresponds to a false positive rate of `norm.sf(N_sigmas) = 1 - norm.cdf(N_sigmas)` (one-sided).
+    npix_per_element : int, optional
+        The number of pixels per independent element. For instance, if the image is convolved with a PSF, the number of pixels per independent
+        element is the number of pixels in the PSF.
+
+    Returns
+    -------
+    np.ndarray
+        2D array representing the small sample correction factor for each pixel in the image. This factor should be multiplied
+        to the detection limit map to get the true detection limit, and should divide the SNR map to get the true SNR map.
+    """
+    r, rp_count = get_radial_profile(np.where(np.isnan(image_array2d), 0, 1), aggregate_func=np.sum, bin_size = 3, bin_subdivision=3)
+    _, rp2d = get_radial_profile_2D(r, rp_count, image_array2d)
+    N_eff = rp2d / npix_per_element
+    small_sample_correction = _get_small_sample_correction(N_eff, N_sigmas=N_sigmas)
+    return small_sample_correction

@@ -38,7 +38,7 @@ from .snr_utils import get_snr, get_snr_correction, get_corrected_snr
 from .snr_utils import get_radial_profile, get_radial_profile_2D, nanmedstd
 from .snr_utils import get_detlim_map, get_detlim_curve, flux2snr_factor
 from .snr_utils import get_gaussian_kernel, get_aperture_kernel
-#from .snr_utils import get_localstd_map
+from .snr_utils import get_small_sample_correction_map
 
 # 10. Grid
 from .rgrid import RGrid, plot_image2d, plot_north_east
