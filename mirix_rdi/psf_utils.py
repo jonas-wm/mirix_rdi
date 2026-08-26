@@ -179,7 +179,7 @@ def get_psf_nrc(
     nrc = stpsf.NIRCam()
     nrc.filter = filter.upper()
 
-    pixel2arcsec = 0.031 if nrc.channel.upper() == "SHORT" else 0.063
+    pixel2arcsec = nrc.pixelscale
 
 
     # 1. Convert offsets and FOV to pixels
@@ -209,7 +209,7 @@ def get_psf_nrc(
 
     if pupil is not None and pupil.upper() != "NONE":
         nrc.pupil_mask = pupil.upper()
-    if coronagraphic_mask is not None and coronagraphic_mask.upper() != "NONE":
+    if not _remove_coronographic_mask and coronagraphic_mask is not None and coronagraphic_mask.upper() != "NONE":
         nrc.image_mask = coronagraphic_mask.upper()
         
         # remove the pupil shear
@@ -224,12 +224,14 @@ def get_psf_nrc(
     if detector is not None:
         nrc.detector = detector.upper()
 
+    nrc.pixelscale = pixel2arcsec
     Message("Nircam config").list({
         "filter": nrc.filter,
         "pupil_mask": nrc.pupil_mask,
         "image_mask": nrc.image_mask,
         "channel": nrc.channel,
         "detector": nrc.detector,
+        "pixel2arcsec": nrc.pixelscale,
     })
 
     

@@ -1570,7 +1570,7 @@ class JFits:
         psf = crop_to(psf, shape=shape)
         # align
         if self.ndim == 2:
-            if not self.is_miri_coronagraphy:
+            if not self.is_miri_coronagraphy and not self.is_nircam_coronagraphy:
                 from .fft_utils import align_image
                 psf = align_image(psf, self.data)
             else:
