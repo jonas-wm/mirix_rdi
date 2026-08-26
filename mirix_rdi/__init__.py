@@ -28,7 +28,7 @@ from .jwst_fits import JFits
 from .mast_wrapper import jwst_download, get_steps_dict
 
 # 7. PSF utils
-from .psf_utils import get_psf
+from .psf_utils import get_psf, get_psf_nrc
 
 # 8. RDI utils
 from .rdi_utils import apply_brdi, apply_mrdi, apply_pca, apply_wrdi

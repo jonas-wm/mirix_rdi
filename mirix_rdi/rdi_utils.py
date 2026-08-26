@@ -234,6 +234,10 @@ def apply_wrdi(
     -------
     rdi_image : np.ndarray
         The RDI-processed image. The best fit model can be obtained through `science_image - rdi_image`.
+
+    Notes
+    -----
+    The formula used here corresponds to minimizing sum_i w_i^2 F_i^2gamma with the constraint sum_i w_i F_i = 1.
     """
     
     # 1. Measure the fluxes of each PSF
@@ -244,8 +248,9 @@ def apply_wrdi(
         fluxes = np.array(fluxes)
     
     # 2. Compute the weights for each reference image
-    weights = fluxes**(1 - 2*gamma)
-    weights /= np.sum(weights)  # normalize weights to sum to 1
+    weights = fluxes**(1 - 2*gamma) / np.sum(fluxes**(2 - 2*gamma))
+    # this way, the weighted reference has a flux of 1, which we then scale up
+    # to the flux of the star during RDI.
 
     # 3. Compute the weighted reference image
     weighted_reference = np.sum([w * img for w, img in zip(weights, reference_images)], axis=0)

@@ -10,6 +10,8 @@ import datetime
 from .decorators import check_imports, check_paths
 from typing import Literal
 from .rgrid import RGrid
+from pathlib import Path
+
 
 from astropy.wcs import FITSFixedWarning
 import warnings
@@ -603,6 +605,13 @@ class JFits:
         Returns True if the observation is a MIRI coronagraphy observation, False otherwise.
         """
         return self.filter.upper() in self.miri_coronagraph_centers.keys()
+
+    @property
+    def is_nircam_coronagraphy(self) -> bool:
+        """
+        Returns True if the observation is a NIRCam coronagraphy observation, False otherwise.
+        """
+        return self.hdul[0].header.get('CORONMSK', 'NONE').strip().upper() != 'NONE'
     
     @property
     def original_directory(self) -> list[str]:
@@ -613,6 +622,20 @@ class JFits:
         if not "ORIGDIR" in self.hdul[0].header:
             return []
         return self.hdul[0].header["ORIGDIR"].split(",")
+
+    @property
+    def ismiri(self) -> bool:
+        """
+        Returns True if the observation is a MIRI observation, False otherwise.
+        """
+        return self.hdul[0].header['INSTRUME'].strip().lower() == "miri"
+
+    @property
+    def isnircam(self) -> bool:
+        """
+        Returns True if the observation is a NIRCam observation, False otherwise.
+        """
+        return self.hdul[0].header['INSTRUME'].strip().lower() == "nircam"
     
     @property
     def instrument_configuration(self) -> dict:
@@ -622,8 +645,11 @@ class JFits:
         """
         instrument = self.hdul[0].header['INSTRUME'].strip()
         filter = self.filter
+
         if instrument.lower() == "miri":
             return {
+                "instrument": instrument,
+                "detector": self.detector,
                 "filter": filter,
                 "coronagraphy": self.is_miri_coronagraphy,
                 "coronagraphic_mask": self.hdul[0].header.get('CORONMSK', 'NONE').strip(),
@@ -638,11 +664,15 @@ class JFits:
             else:
                 raise ValueError(f"Unknown NIRCam channel: {channel}")
             return {
-                "filter": filter,
-                "channel": channel,
+                "instrument": instrument,
+                "detector": self.detector,
+                "filter": filter.lower(),
+                "coronagraphy": self.is_nircam_coronagraphy,
+                "coronagraphic_mask": "MASK"+self.hdul[0].header.get('CORONMSK', 'NONE').strip()[5:], # MASKA335M => MASK335M
+                "pupil": self.hdul[0].header.get('PUPIL', 'NONE').strip(),
                 "pixel2arcsec": pixel2arcsec,
-                "module": self.hdul[0].header.get('MODULE', 'NONE').strip(),
-                "channel" : channel
+                "module": self.hdul[0].header.get('MODULE', 'NONE').strip().lower(),
+                "channel" : channel.lower(),
             }
         else:
             raise ValueError(f"Unknown instrument: {instrument}")
@@ -1509,18 +1539,29 @@ class JFits:
             a PSF with default wavefront errors. Default is False.
         """
         assert self.ndim == 2, "PSF generation is only implemented for 2D images."
-        from .psf_utils import get_psf, crop_to
+        from .psf_utils import get_psf, crop_to, get_psf_nrc
         date = self.observation_date if wfe else None
 
         if hasattr(self, "_cached_psf") and wfe:
             psf = self._cached_psf
         else:
-            psf = get_psf(
-                self.filter,
-                oversample=4 if self.is_miri_coronagraphy else 1, # for coronagraphy, we need a higher oversampling to get the center right
-                downsample_factor=4 if self.is_miri_coronagraphy else 1,
-                date = date,
-            )
+            if self.ismiri:
+                psf = get_psf(
+                    self.filter,
+                    oversample=4 if self.is_miri_coronagraphy else 1, # for coronagraphy, we need a higher oversampling to get the center right
+                    downsample_factor=4 if self.is_miri_coronagraphy else 1,
+                    date = date,
+                )
+            else:
+                psf = get_psf_nrc(
+                    self.filter,
+                    self.detector,
+                    self.instrument_configuration["coronagraphic_mask"].upper(),
+                    self.instrument_configuration["pupil"].upper(),
+                    oversample=4 if self.is_nircam_coronagraphy else 1,
+                    downsample_factor=4 if self.is_nircam_coronagraphy else 1,
+                    date = date
+                )
             if wfe:
                 self._cached_psf = psf
 
@@ -1538,7 +1579,6 @@ class JFits:
                 psf = shift_image(psf, dx=dx, dy=dy)
         return psf
 
-    
 
     # ----------------------- #
     # !-- Context Manager --! #
@@ -1811,83 +1851,201 @@ class JFits:
     #@check_paths("MIRIX_RDI", check_existence=False)
     @staticmethod
     def find_files(
-        folder:str = None,
-        target:str | None = None,
-        filter:str | None = None,
-        pid:int | None = None,
-        observation_number:int | None = None,
-        subarray:str | None = None,
-        date:str | None = None,
-        type:Literal["uncal", "rate", "cal", "rateints", "calints", "grp", "ramp"] | None = None,
+        folders:str | list[str] | None = None,
+        targets:str | list[str] | None = None,
+        filters:str | list[str] | None = None,
+        pids:int | list[int] | None = None,
+        observation_numbers:int | list[int] | None = None,
+        subarrays:str | list[str] | None = None,
+        dates:str | list[str] | None = None,
+        types:Literal["uncal", "rate", "cal", "rateints", "calints", "grp", "ramp"] | list[Literal["uncal", "rate", "cal", "rateints", "calints", "grp", "ramp"]] | None = None,
         include_subfolders:bool = True,
-        reject_substrings:list[str] = ["background", "bkg", "offset"]
-    ) -> list[str]:
+        reject_substrings:str | list[str] | None = ["background", "bkg", "offset"],
+        select_substrings:str | list[str] | None = None
+    ):
         """
-        In a given folder, find all the JWST fits files that match the given criteria,
-        provided that these files have been renamed with the `nice_filename()` method.
+        Finds all matching files in the given folders, and returns a list of their paths.
 
         Parameters
         ----------
-        folder: str
-            The folder in which to search for the files. Defaults to `os.environ.get("MIRIX_RDI", os.path.expanduser("~/.mirix/rdi_data"))`.
-        target: str | None
-            The name of the target to match. If None, matches all targets.
-        filter: str | None
-            The name of the filter to match. If None, matches all filters.
-        pid: int | None
-            The pipeline ID to match. If None, matches all pipeline IDs.
-        observation_number: int | None
-            The observation number to match. If None, matches all observation numbers.
-        subarray: str | None
-            The subarray to match. If None, matches all subarrays.
-        date: str | None
-            The date to match. If None, matches all dates.
-        type: Literal["uncal", "rate", "cal", "rateints", "calints", "ramp"] | None
-            The type of the file to match. If None, matches all types.
-        reject_substrings: list[str]
-            A list of substrings to reject matching files if present in the target name. Used by default
-            to reject any background observation.
-
+        folders : str or list of str, optional
+            The folder(s) to search for files. If None, uses the MIRIX_RDI environment variable or defaults to ~/.mirix/rdi_data.
+        targets : str or list of str, optional
+            The target(s) to search for. If None, all targets are included.
+        filters : str or list of str, optional
+            The filter(s) to search for. If None, all filters are included.
+        pids : int or list of int, optional
+            The program ID(s) to search for. If None, all program IDs are included.
+        observation_numbers : int or list of int, optional
+            The observation number(s) to search for. If None, all observation numbers are included.
+        subarrays : str or list of str, optional
+            The subarray(s) to search for. If None, all subarrays are included.
+        dates : str or list of str, optional
+            The date(s) to search for. If None, all dates are included. Format is YYYY-MM-DD.
+        types : str or list of str, optional
+            The type(s) of files to search for. If None, all types are included.
+        include_subfolders : bool, optional
+            Whether to include subfolders in the search. Default is True.
+        reject_substrings : str or list of str, optional
+            Substrings to reject in the target names. If None, no substrings are rejected. Default is ["background", "bkg", "offset"].
+            This allows to avoid including background observations in the search.
+        select_substrings : str or list of str, optional
+            Substrings to select in the target names. If None, no substrings are selected. This allows to specifically select
+            background observations if needed, for instance by setting select_substrings=["background", "bkg", "offset"].
+        
+        Notes
+        -----
+        An empty list will effectively discard all files. On the other hand, if a parameter is set to None, it won't look at
+        that parameter at all.
         """
-        if folder is None:
+        if folders is None:
             mirix_folder = os.environ.get("MIRIX", os.path.expanduser("~/.mirix"))
-            folder = os.environ.get("MIRIX_RDI", os.path.join(mirix_folder, "rdi_data"))
-        if not os.path.exists(folder):
-            return []
+            folders = os.environ.get("MIRIX_RDI", os.path.join(mirix_folder, "rdi_data"))
 
-        # 1. List all files in the folder and subfolders
-        if include_subfolders:
-            from pathlib import Path
-            all_files = [str(f) for f in Path(folder).rglob("*.fits")]
+        # 1. Transform all inputs into lists
+        if isinstance(folders, str):
+            folders = [folders]
+        assert all(isinstance(f, str) for f in folders), f"Folders must be strings, got [{', '.join([str(type(f)) for f in folders])}]."
+        assert all(os.path.exists(f) for f in folders), "All folders must exist."
+
+        if isinstance(targets, str):
+            targets = [targets]
+        elif targets is None:
+            pass
+        elif isinstance(targets, list):
+            assert all(isinstance(t, str) for t in targets), f"Targets must be strings, got [{', '.join([str(type(t)) for t in targets])}]."
         else:
-            all_files = [os.path.join(folder, f) for f in os.listdir(folder) if f.endswith(".fits")]
-       
+            raise ValueError(f"Targets must be a string or a list of strings, got {type(targets)}.")
+
+        if isinstance(filters, str):
+            filters = [filters]
+        elif filters is None:
+            pass
+        elif isinstance(filters, list):
+            assert all(isinstance(f, str) for f in filters), f"Filters must be strings, got [{', '.join([str(type(f)) for f in filters])}]."
+        else:
+            raise ValueError(f"Filters must be a string or a list of strings, got {type(filters)}.")
+        
+        if isinstance(pids, int):
+            pids = [pids]
+        elif pids is None:
+            pass
+        elif isinstance(pids, list):
+            assert all(isinstance(p, int) for p in pids), f"PIDs must be integers, got [{', '.join([str(type(p)) for p in pids])}]."
+        else:
+            raise ValueError(f"PIDs must be an integer or a list of integers, got {type(pids)}.")
+        
+        if isinstance(observation_numbers, int):
+            observation_numbers = [observation_numbers]
+        elif observation_numbers is None:
+            pass
+        elif isinstance(observation_numbers, list):
+            assert all(isinstance(o, int) for o in observation_numbers), f"Observation numbers must be integers, got [{', '.join([str(type(o)) for o in observation_numbers])}]."
+        else:
+            raise ValueError(f"Observation numbers must be an integer or a list of integers, got {type(observation_numbers)}.")
+        
+        if isinstance(subarrays, str):
+            subarrays = [subarrays]
+        elif subarrays is None:
+            pass
+        elif isinstance(subarrays, list):
+            assert all(isinstance(s, str) for s in subarrays), f"Subarrays must be strings, got [{', '.join([str(type(s)) for s in subarrays])}]."
+        else:
+            raise ValueError(f"Subarrays must be a string or a list of strings, got {type(subarrays)}.")
+        
+        if isinstance(dates, str):
+            dates = [dates]
+        elif dates is None:
+            pass
+        elif isinstance(dates, list):
+            assert all(isinstance(d, str) for d in dates), f"Dates must be strings, got [{', '.join([str(type(d)) for d in dates])}]."
+        else:
+            raise ValueError(f"Dates must be a string or a list of strings, got {type(dates)}.")
+        
+        if isinstance(types, str):
+            types = [types]
+        elif types is None:
+            pass
+        elif isinstance(types, list):
+            assert all(isinstance(t, str) for t in types), f"Types must be strings, got [{', '.join([str(type(t)) for t in types])}]."
+        else:
+            raise ValueError(f"Types must be a string or a list of strings, got {type(types)}.")
+        
+        if isinstance(reject_substrings, str):
+            reject_substrings = [reject_substrings]
+        elif reject_substrings is None:
+            reject_substrings = []
+        elif isinstance(reject_substrings, list):
+            assert all(isinstance(r, str) for r in reject_substrings), f"Reject substrings must be strings, got [{', '.join([str(type(r)) for r in reject_substrings])}]."
+        else:
+            raise ValueError(f"Reject substrings must be a string or a list of strings, got {type(reject_substrings)}.")
+
+        if isinstance(select_substrings, str):
+            select_substrings = [select_substrings]
+        elif select_substrings is None:
+            pass
+        elif isinstance(select_substrings, list):
+            assert all(isinstance(s, str) for s in select_substrings), f"Select substrings must be strings, got [{', '.join([str(type(s)) for s in select_substrings])}]."
+        else:
+            raise ValueError(f"Select substrings must be a string or a list of strings, got {type(select_substrings)}.")
+
+        # 2. Find all files in the folders
+        all_files: list[str] = []
+        for folder in folders:
+            if include_subfolders:
+                all_files += [str(f) for f in Path(folder).rglob("*.fits")]
+            else:
+                all_files += [os.path.join(folder, f) for f in os.listdir(folder) if f.endswith(".fits")]
+        # remove duplicates without distrubing the order
+        #all_files = list(set(all_files))
+        all_files = list(dict.fromkeys(all_files))
+
+        # 3. Find aliases for the targets
+        if targets is not None:
+            all_targets = []
+            for target in targets:
+                all_targets.append(target)
+                all_targets.extend(oplanet.get_star_aliases(target))
+            all_targets = [t.lower().replace(" ", "").replace("_", "").replace("-", "").replace("*","").strip() for t in all_targets]
+            targets = list(set(all_targets)) # remove duplicates
+                
+        # 4. Filter files based on types
+        if types is not None:
+            all_files = [f for f in all_files if any(f.endswith(f"{t}.fits") for t in types) and f.startswith("jw")]
+
+        # 5. Filter files based on the other criteria
         matching_files = []
         for filepath in all_files:
-            jf = JFits(filepath, memmap=True) # don't open data, keep it fast
-            if pid is not None and jf.pid != pid:
+            try:
+                jf = JFits(filepath, memmap=True) # don't open data, keep it fast
+            except Exception as e:
+                continue # skip files that cannot be opened
+            if pids is not None and jf.pid not in pids:
                 continue
-            if target is not None and target.lower().replace(" ", "").replace("_","").replace("-","").strip() not in jf.target.lower().replace(" ", "").replace("_","").replace("-","").strip():
+            if targets is not None and not (
+                jf.target.lower().replace(" ", "").replace("_","").replace("-","").replace("*","").strip() in targets \
+                    or \
+                    jf._target.lower().replace(" ", "").replace("_","").replace("-","").replace("*","").strip() in targets
+            ):
                 continue
             if reject_substrings is not None and any(substring in jf.target.lower() for substring in reject_substrings):
                 continue
-            if filter is not None and jf.filter.lower() != filter.lower():
+            if select_substrings is not None and not any(substring in jf.target.lower() for substring in select_substrings):
                 continue
-            if observation_number is not None and jf.observation_number != observation_number:
+            if filters is not None and jf.filter.lower() not in [f.lower() for f in filters]:
                 continue
-            if subarray is not None and jf.subarray.lower() != subarray.lower():
+            if observation_numbers is not None and jf.observation_number not in observation_numbers:
                 continue
-            if date is not None and jf.observation_date != date:
+            if subarrays is not None and jf.subarray.lower() not in [s.lower() for s in subarrays]:
                 continue
-            if not os.path.basename(filepath).startswith("jw"):
-                continue
-            if type is not None and not filepath.endswith(f"{type.lower()}.fits"):
+            if dates is not None and jf.observation_date not in dates:
                 continue
             matching_files.append(filepath)
-            
-        return matching_files  
-            
-       
+
+        return matching_files
+
+
+
 
 
     # ----------- #
