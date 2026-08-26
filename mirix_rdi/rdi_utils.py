@@ -2,7 +2,7 @@
 from oakley import Message
 import numpy as np
 from .bkgsub_utils import remove_background
-from .fft_utils import align_image, remove_bad_pixels, fill_nans_image, apply_rdi
+from .fft_utils import align_image, remove_bad_pixels, fill_nans_image, apply_rdi, get_rdi_params
 from .decorators import check_imports
 
 from scipy.optimize import lsq_linear
@@ -15,54 +15,10 @@ from .bkgsub_utils import remove_background
 from typing import Literal
 
 
-
-# ------------------- #
-# !-- Params Save --! #
-# ------------------- #
-
-# we might want to get information about what brdi and mrdi did (best target index of coeffs for instance)
-# let's save is here!
-rdi_lastfit_params = {
-    "brdi": {},
-    "mrdi": {},
-    "pca": {},
-    "wrdi": {}
-}
-
-def get_rdi_lastfit_params(rdi_type:Literal['brdi', 'mrdi', 'pca', 'wrdi']) -> dict:
-    """
-    Last call of RDI fitting saved parameters here. Use this function to retrieve them.
-    
-    Parameters
-    ----------
-    rdi_type : Literal['brdi', 'mrdi', 'pca', 'wrdi']
-        Type of RDI used.
-    
-    Returns
-    -------
-    dict
-        Dictionary of the last fit parameters for the specified RDI type.
-        
-    Notes
-    -----
-    For each mode, different variables are available:
-    - brdi: "best_loss", "best_reference_index" (you can find out which reference was used knowing 
-    the inputted set of references)
-    
-    - mrdi: "coeffs" (array of coefficients for each reference + 2 for offset), "n_references" (useful to propagate errors)
-    
-    - pca: "n_components" (list of number of components used per mask), "knee_points" (list of knee points found per mask)
-    If sharpness is 0 both are identical.
-    """
-    return rdi_lastfit_params.get(rdi_type, {})
-
-
-
 # ----------------------- #
 # !-- Multilinear RDI --! #
 # ----------------------- #
 
-    
     
 def apply_mrdi(
     science_image:np.ndarray,
@@ -72,6 +28,7 @@ def apply_mrdi(
     max_iter: int = 1000,
     verbose: Literal[0,1,2] = 0,
     tolerance: float = 1e-10,
+    metadata: dict = None
 ) -> np.ndarray:
     """
     Applies multilinear RDI to a science image given a list of reference images.
@@ -95,6 +52,12 @@ def apply_mrdi(
     -------
     rdi_image : np.ndarray
         The RDI-processed image. The best fit model can be obtained through `science_image - rdi_image`.
+
+    Notes
+    -----
+    The returned metadata will contain the following keys:
+    - "coeffs": the coefficients of the linear combination of reference images used to model the science image.
+    - "intercept": the intercept used for the best fit model.
     """
     if isinstance(reference_images, np.ndarray):
         assert reference_images.shape == science_image.shape, "If reference_images is a numpy array (rdi with only one reference), it must have the same shape as the science image!"
@@ -109,6 +72,9 @@ def apply_mrdi(
     assert mask.shape == science_image.shape, "Mask must have the same shape as the images!"
     if np.sum(mask) < 10:
         raise ValueError("Mask must contain at least 10 pixels!")
+
+    if metadata is None:
+        metadata = {}
     
     # ----------------------- #
     # !-- Multilinear FIT --! #
@@ -130,9 +96,8 @@ def apply_mrdi(
     best_fit_psf = best_fit_psf.reshape(science_image.shape)
     rdi_image = science_image - best_fit_psf
     
-    # save results for debug
-    rdi_lastfit_params["mrdi"]["coeffs"] = coeffs
-    rdi_lastfit_params["mrdi"]["n_references"] = len(reference_images)
+    metadata["coeffs"] = coeffs[:-2]  # exclude the last two coefficients (offsets)
+    metadata["intercept"] = coeffs[-2] - coeffs[-1]
 
     return rdi_image
 
@@ -147,6 +112,8 @@ def apply_brdi(
     science_image:np.ndarray,
     reference_images:list[np.ndarray],
     mask: np.ndarray = None,
+    flux_ratios:list = None,
+    metadata: dict = None
 ) -> np.ndarray:
     """
     Applies RDI with the best image among references.
@@ -157,11 +124,28 @@ def apply_brdi(
         The science image to process.
     reference_images : list[np.ndarray]
         List of reference images to use for RDI. If a numpy array is provided, assumed to be a single reference image.
+    mask : np.ndarray, optional
+        A boolean mask to define the fitting region. If None, the full image is used.
+    flux_ratios : list, optional
+        List of flux ratios for each reference image. Unless provided, the scaling factor is left to be determined
+        by a fit, which will lead to severe oversubtraction in the presence of extended astrophysical signal (like
+        a disk). If provided, the scaling factor is fixed to the provided value(s).
+        Corresponds to science_flux / reference_flux.
+    metadata : dict, optional
+        Metadata that will be modified in place to include the best reference index, and the scaling factor
+        used for the best reference image. This is useful for error propagation.
 
     Returns
     -------
     rdi_image : np.ndarray
         The RDI-processed image. The used reference (scaled) can be obtained through `science_image - rdi_image`.
+    
+    Notes
+    -----
+    The returned metadata will contain the following keys:
+    - "index": the index of the best reference image in the input list.
+    - "scale": the scaling factor used for the best reference image.
+    - "intercept": the intercept used for the best reference image.
     """
     if isinstance(reference_images, np.ndarray):
         assert reference_images.shape == science_image.shape, "If reference_images is a numpy array (rdi with only one reference), it must have the same shape as the science image!"
@@ -176,6 +160,14 @@ def apply_brdi(
     assert mask.shape == science_image.shape, "Mask must have the same shape as the images!"
     if np.sum(mask) < 10:
         raise ValueError("Mask must contain at least 10 pixels!")
+
+    if metadata is None:
+        metadata = {}
+
+    if flux_ratios is not None:
+        assert len(flux_ratios) == len(reference_images), "Number of flux ratios must match number of reference images!"
+        # if flux ratios are provided, we will scale the references accordingly
+        reference_images = [img * ratio for img, ratio in zip(reference_images, flux_ratios)]
     
 
     # --------------------- #
@@ -187,19 +179,25 @@ def apply_brdi(
     best_reference_index = None
     
     for i, reference in enumerate(reference_images):
-        residuals = apply_rdi(science_image, reference, mask)
+        if flux_ratios is None:
+            residuals = apply_rdi(science_image, reference, mask)
+        else:
+            residuals = science_image - reference
         loss = np.nansum(residuals[mask]**2)
         if loss < best_loss:
             best_loss = loss
             best_rdi_image = residuals
             best_reference_index = i
         
-    # save results for debug    
-    rdi_lastfit_params["brdi"]["best_loss"] = best_loss
-    rdi_lastfit_params["brdi"]["best_reference_index"] = best_reference_index
-    
-    # saved the scaling factor as used in apply_rdi
-    rdi_lastfit_params["brdi"]["scaling_factor"] = np.sum(science_image[mask] * reference_images[best_reference_index][mask]) / np.sum(reference_images[best_reference_index][mask]**2)
+    # save results for debug
+    metadata["index"] = best_reference_index
+    if flux_ratios is not None:
+        metadata["scale"] = flux_ratios[best_reference_index]
+        metadata["intercept"] = 0
+    else:
+        metadata["scale"], metadata["intercept"] = get_rdi_params(
+            science_image, reference_images[best_reference_index], mask
+        )
     return best_rdi_image
     
 
@@ -209,6 +207,7 @@ def apply_wrdi(
     mask: np.ndarray = None,
     gamma: float = 1.0,
     fluxes: list[float] = None,
+    metadata: dict = None
 ):
     """
     Applied weighted RDI to a science image given a list of reference images and their corresponding fluxes.
@@ -229,6 +228,8 @@ def apply_wrdi(
     fluxes : list[float], optional
         List of fluxes for each reference image. If None, the fluxes will be measured from the images, by simply taking the 
         maximum value of each image (which is itself proportional to the flux).
+    metadata : dict, optional
+        Metadata that will be modified in place to include the weights used for each reference image. This is useful for error propagation.
     
     Returns
     -------
@@ -238,7 +239,13 @@ def apply_wrdi(
     Notes
     -----
     The formula used here corresponds to minimizing sum_i w_i^2 F_i^2gamma with the constraint sum_i w_i F_i = 1.
+
+    The returned metadata will contain the following keys:
+    - "coeffs": the weights used for each reference image.
+    - "intercept": the intercept used for the best fit model.
     """
+    if metadata is None:
+        metadata = {}
     
     # 1. Measure the fluxes of each PSF
     if fluxes is None:
@@ -257,10 +264,11 @@ def apply_wrdi(
 
     # 4. Apply RDI with the weighted reference image
     rdi_image = apply_rdi(science_image, weighted_reference, mask)
+    scale, intercept = get_rdi_params(science_image, weighted_reference, mask)
+    metadata["coeffs"] = weights * scale
+    metadata["intercept"] = intercept
     return rdi_image
 
-
-    
    
 
 
@@ -274,7 +282,8 @@ def apply_pca(
     reference_images:list[np.ndarray],
     pca_masks:list[np.ndarray] = None,
     sharpness:float = 0,
-    n_components:int = None
+    n_components:int = None,
+    metadata: dict = None
 ):
     """
     Applies PCA-based RDI to a science image given a list of reference images.
@@ -291,6 +300,14 @@ def apply_pca(
         An opimal k is found by the algorithm. If sharpness is 0, the optimal k will be used. Else, K = optimal_k * (1-sharpness) + len(S) * sharpness where S is the singular values array.
     n_components : int, optional
         If provided, this number of components will be used for all masks, overriding the optimal k found by the algorithm.
+    metadata : dict, optional
+        Metadata that will be modified in place to include the knee points and number of components used for each mask. This is useful for error propagation.
+    
+    Notes
+    -----
+    The metadata will contain the following keys:
+    - "knee_points": list of knee points found for each mask.
+    - "n_components": list of number of components used for each mask.
     """
     
     # ----------------- #
@@ -313,15 +330,17 @@ def apply_pca(
     sum_of_masks = np.sum(np.array(pca_masks, dtype=int), axis=0)
     assert np.all(sum_of_masks == 1), "The masks must not intersect and their union must cover the full image!"
     assert all([np.sum(mask) >= 2 * len(reference_images) for mask in pca_masks]), "Each mask must contain at least 2 times more pixels than reference images!"
-    
+
+    if metadata is None:
+        metadata = {}
 
     # ----------- #
     # !-- PCA --! #
     # ----------- #
     
     pca_model = np.zeros_like(science_image).flatten() # we will reshape at the end
-    rdi_lastfit_params["pca"]["n_components"] = []
-    rdi_lastfit_params["pca"]["knee_points"] = []
+    metadata["knee_points"] = []
+    metadata["n_components"] = []
         
     with Task("Performing PCA"):
         pb = ProgressBar(pca_masks) if len(pca_masks) > 1 else pca_masks
@@ -339,14 +358,14 @@ def apply_pca(
             from kneed import KneeLocator
             knee = KneeLocator(range(len(S)), S, curve='convex', direction='decreasing')
             k = knee.knee
-            rdi_lastfit_params["pca"]["knee_points"].append(k)
+            metadata["knee_points"].append(k)
             if k is None:
                 k = min(1, len(S) // 10) # Fallback to 10% of components if knee not found
             k = np.round(k * (1 - sharpness) + len(S) * sharpness).astype(int)
             if n_components is not None:
                 k = n_components
                 assert k <= len(S), f"n_components must be less than or equal to the number of reference images ({len(S)})! Got {k}."
-            rdi_lastfit_params["pca"]["n_components"].append(k)
+            metadata["n_components"].append(k)
             
             # 4. Project science image onto PCA basis
             y = science_image[mask].flatten()
@@ -364,17 +383,16 @@ def apply_pca(
     pca_model = pca_model.reshape(science_image.shape)
     return science_image - pca_model
             
+                
             
-            
-            
-            
+"""            
 
 # ========================= #
 # !   Error Propagation   ! #
 # ========================= #
 
 def propagate_errors(error_maps2D: list[np.ndarray], coeffs: np.ndarray) -> np.ndarray:
-    """
+    ""
     Propagate errors / uncertainties through a multilinear combination (for instance,
     RDI with one reference corresponds more or less to a linear combination
     with +1 and -1 or -scale).
@@ -386,7 +404,7 @@ def propagate_errors(error_maps2D: list[np.ndarray], coeffs: np.ndarray) -> np.n
         deviations (1-sigma uncertainties) and not variances.
     coeffs : np.ndarray
         1D array of shape (n_images,) containing the coefficients of the linear combination.
-    """
+    ""
     assert len(error_maps2D) == len(coeffs), "Number of error maps must match number of coefficients!"
     assert all([err_map.shape == error_maps2D[0].shape for err_map in error_maps2D]), "All error maps must have the same shape!"
     
@@ -402,11 +420,11 @@ def propagate_mrdi(
     science_error:np.ndarray,
     reference_errors:list[np.ndarray],
 ):
-    """
+    ""
     Propagate errors through a multilinear RDI process. Retrieves the last used
     coefficients from `get_rdi_lastfit_params('mrdi')`. You mustn't have run
-    another mrdi fit in the meantime.
-    """
+    anothr mrdi fit in the meantime.
+    ""
     coefficients = get_rdi_lastfit_params('mrdi').get('coeffs', None)
     n_references = get_rdi_lastfit_params('mrdi').get('n_references', None)
     assert len(reference_errors) == n_references, "Number of reference error maps must match number of references used in the last mrdi fit!"
@@ -420,11 +438,11 @@ def propagate_brdi(
     science_error:np.ndarray,
     reference_errors:list[np.ndarray],
 ):
-    """
+    ""
     Propagate errors through a best RDI process. Retrieves the last used
     best reference index from `get_rdi_lastfit_params('brdi')`. You mustn't have run
     another brdi fit in the meantime.
-    """
+    ""
     best_reference_index = get_rdi_lastfit_params('brdi').get('best_reference_index', None)
     assert best_reference_index is not None, "No best reference index found for the last brdi fit! Maybe you didn't run brdi yet?"
     
@@ -434,4 +452,4 @@ def propagate_brdi(
     )
     return rdi_error
     
-  
+"""

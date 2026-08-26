@@ -34,7 +34,7 @@ def measure_flux(image_array2d:np.ndarray, filter:str, center:bool = True) -> fl
         x, y = find_star_position(image_array2d, centered=True, pixel2arcsec=1)
         image_array2d = shift_image(image_array2d, -x, -y, no_subpix=True) # we rool the image to put star at center approximately.
     # 1. Get the PSF
-    psf = get_psf(filter, fov_pixels=np.min(image_array2d.shape[-2:]), _remove_coronographic_mask=True) # in pixels
+    psf = get_psf(filter, fov_pixels=np.min(image_array2d.shape[-2:]), _remove_coronagraphic_mask=True) # in pixels
     image_array2d = crop_to(image_array2d, psf.shape) # crop to psf size
     
     # 2. Align PSF on image
@@ -75,7 +75,7 @@ def get_flux(image_array2d: np.ndarray, filter:str, subpixel_n:int = 11, correct
         3D array of shape (H, W, 2), containing the optimal subpixel shifts for each pixel in the image, in units of pixels. The last dimension contains the (x, y) shifts.
     """
     # 1. Get the PSF
-    psf = get_psf(filter, fov_pixels=183, _remove_coronographic_mask=True)
+    psf = get_psf(filter, fov_pixels=183, _remove_coronagraphic_mask=True)
     psf /= psf.sum() # no choice but to do this due to how stpsf handles throughput when generating PSFs
 
     # 2. Get the kernel
@@ -120,7 +120,7 @@ def get_corrected_kernel(
     assert kernel.ndim == 2, f"Kernel must be 2D. Got {kernel.shape}"
     assert kernel.shape[0] % 2 == 1 and kernel.shape[1] % 2 == 1, f"Kernel must have odd dimensions. Got {kernel.shape}"
     psf_size = max(183, kernel.shape[0], kernel.shape[1])
-    psf = get_psf(filter, fov_pixels=psf_size, _remove_coronographic_mask=True)
+    psf = get_psf(filter, fov_pixels=psf_size, _remove_coronagraphic_mask=True)
     psf = psf / np.sum(psf)
     psf = crop_to(psf, kernel)
     return kernel / np.sum(psf * kernel)

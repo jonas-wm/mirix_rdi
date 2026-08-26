@@ -233,6 +233,8 @@ def jwst_download(
     ]
     # keep only files that exist (sometimes the download fails without raising an error)
     filepaths = [filepath for filepath in filepaths if os.path.isfile(filepath)]
+    # remove duplicates (don't ask me how this can happen, but it does)
+    filepaths = list(dict.fromkeys(filepaths))
 
 
     # -------------------------- #

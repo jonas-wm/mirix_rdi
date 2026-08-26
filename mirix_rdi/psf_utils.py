@@ -20,7 +20,7 @@ def get_psf(
     fov_arcsec:float = 320*0.11,
     fov_pixels:int = None,
     center_psf:bool = False,
-    _remove_coronographic_mask: bool = False,
+    _remove_coronagraphic_mask: bool = False,
     date:str = None,
     nlambda:int = 1,
     oversample:int = 1,
@@ -83,7 +83,7 @@ def get_psf(
     if filter.endswith("C"):
         # add the coronagraph
         miri.pupil_mask = "MASKFQPM"
-        if not _remove_coronographic_mask:
+        if not _remove_coronagraphic_mask:
             miri.image_mask = f"FQPM{filter[1:-1]}"
         
 
@@ -128,7 +128,7 @@ def get_psf_nrc(
     fov_arcsec:float = None,
     fov_pixels:int = 320,
     center_psf:bool = False,
-    _remove_coronographic_mask: bool = False,
+    _remove_coronagraphic_mask: bool = False,
     date:str = None,
     nlambda:int = 1,
     oversample:int = 1,
@@ -159,8 +159,8 @@ def get_psf_nrc(
         Field of view in pixels. If provided, this overrides the arcsecond FOV.
     center_psf : bool, optional
         Recenters an off-axis PSF on the output array.
-    remove_coronographic_mask : bool, optional
-        If True, remove the coronographic mask from the PSF (only for coronographic filters). Default is False. Put True to compute the PSF attenuation by the coronographic mask, by comparing with and without.
+    remove_coronagraphic_mask : bool, optional
+        If True, remove the coronagraphic mask from the PSF (only for coronagraphic filters). Default is False. Put True to compute the PSF attenuation by the coronagraphic mask, by comparing with and without.
         Also usefull if one wants to convolve signal with a PSF.
     nlambda : int, optional
         Number of wavelength samples to use in the PSF generation. Default is 1 (monochromatic).
@@ -170,6 +170,9 @@ def get_psf_nrc(
         Downsampling factor to apply to the generated PSF. Default is 1 (no downsampling).
         Must be a positive integer and divisor of the oversampling factor.
     """
+
+    # sooo much pain, when changing one property of the nrc objects, it changes other stuff as well
+
     # 2. Check filter name
     filter = filter.split("_")[-1].split("/")[-1]
     filter = filter.upper()
@@ -209,13 +212,13 @@ def get_psf_nrc(
 
     if pupil is not None and pupil.upper() != "NONE":
         nrc.pupil_mask = pupil.upper()
-    if not _remove_coronographic_mask and coronagraphic_mask is not None and coronagraphic_mask.upper() != "NONE":
+    if (not _remove_coronagraphic_mask) and coronagraphic_mask is not None and coronagraphic_mask.upper() != "NONE":
         nrc.image_mask = coronagraphic_mask.upper()
         
-        # remove the pupil shear
-        nrc.options["pupil_shift_x"] = 0
-        nrc.options["pupil_shift_y"] = 0
-        nrc.options["jitter"] = None
+    # remove the pupil shear
+    nrc.options["pupil_shift_x"] = 0
+    nrc.options["pupil_shift_y"] = 0
+    nrc.options["jitter"] = None
 
     nrc.options["source_offset_x"] = x_offset_pixels * pixel2arcsec
     nrc.options["source_offset_y"] = y_offset_pixels * pixel2arcsec
@@ -225,16 +228,7 @@ def get_psf_nrc(
         nrc.detector = detector.upper()
 
     nrc.pixelscale = pixel2arcsec
-    Message("Nircam config").list({
-        "filter": nrc.filter,
-        "pupil_mask": nrc.pupil_mask,
-        "image_mask": nrc.image_mask,
-        "channel": nrc.channel,
-        "detector": nrc.detector,
-        "pixel2arcsec": nrc.pixelscale,
-    })
-
-    
+        
     # 4. Generate the PSF
     psf = nrc.calc_psf(
         nlambda = nlambda,
@@ -296,7 +290,7 @@ if __name__ == "__main__":
 
     Message.title("No Mask PSF")
     with Task("Generating F1140C PSF without Coronagraphic Mask"):
-        psfF1140C_no_mask = get_psf("F1140C", _remove_coronographic_mask=True)
+        psfF1140C_no_mask = get_psf("F1140C", _remove_coronagraphic_mask=True)
 
 
     # ---------------- #

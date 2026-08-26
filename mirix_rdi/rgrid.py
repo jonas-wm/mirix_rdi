@@ -497,12 +497,9 @@ class RGrid:
                 log_scale = True
             else:
                 log_scale = False
-        else:
-            # set vmin and vmax again, based on non negative values
-            if log_scale:
-                vmin = np.nanquantile(Z_pos, qmin) if (vmin is None or vmin <=0) else np.abs(vmin)
-                vmax = np.nanquantile(Z_pos, qmax) if (vmax is None or vmax <=0) else np.abs(vmax)
-                vmin, vmax = min(vmin, vmax), max(vmin, vmax)  # ensure vmin < vmax
+        if log_scale:
+            assert symlog_threshold is not None or vmin > 0, "Log scale requires either a symlog threshold or a positive vmin."
+                
         
         Z = image
 

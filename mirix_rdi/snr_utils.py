@@ -26,7 +26,7 @@ def _get_kernel(psf_or_filter):
     if isinstance(psf_or_filter, str):
         if psf_or_filter in kernel_psfs:
             return kernel_psfs[psf_or_filter]
-        psf = get_psf(psf_or_filter, _remove_coronographic_mask=True, fov_pixels=255)
+        psf = get_psf(psf_or_filter, _remove_coronagraphic_mask=True, fov_pixels=255)
         # needed to be centered and odd-sized for convolution!
         psf /= np.sum(psf)  # normalize to 1, since we do a mean!
         kernel_psfs[psf_or_filter] = psf

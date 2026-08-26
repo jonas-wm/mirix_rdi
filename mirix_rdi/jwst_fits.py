@@ -505,7 +505,7 @@ class JFits:
     @property
     def dither_i(self) -> int:
         """
-        Returns the dither position index (0-based). This returns 0 if no dithering.
+        Returns the dither position index (0-based). This returns -1 if no dithering.
         """
         return self.hdul[0].header.get('PATT_NUM', 1) - 1
     
@@ -1527,7 +1527,7 @@ class JFits:
             return True
         return oplanet.is_star_alias(self._target, name)
     
-    def stpsf(self, wfe:bool = False) -> np.ndarray:
+    def stpsf(self, wfe:bool = False, _remove_coronagraphic_mask: bool = False) -> np.ndarray:
         """
         Returns a synthetic PSF for the observation, at the correct position.
     
@@ -1551,6 +1551,7 @@ class JFits:
                     oversample=4 if self.is_miri_coronagraphy else 1, # for coronagraphy, we need a higher oversampling to get the center right
                     downsample_factor=4 if self.is_miri_coronagraphy else 1,
                     date = date,
+                    _remove_coronagraphic_mask=_remove_coronagraphic_mask
                 )
             else:
                 psf = get_psf_nrc(
@@ -1560,10 +1561,12 @@ class JFits:
                     self.instrument_configuration["pupil"].upper(),
                     oversample=4 if self.is_nircam_coronagraphy else 1,
                     downsample_factor=4 if self.is_nircam_coronagraphy else 1,
-                    date = date
+                    date = date,
+                    _remove_coronagraphic_mask=_remove_coronagraphic_mask
                 )
             if wfe:
-                self._cached_psf = psf
+                # self._cached_psf = psf # never cache, too dangerous
+                pass
 
         # crop to image size
         shape = self.data.shape[-2:]
