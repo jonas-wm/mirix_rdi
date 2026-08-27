@@ -20,6 +20,8 @@ warnings.simplefilter("ignore", FITSFixedWarning)
 
 import oplanet
 
+from .rdi_utils import apply_brdi, apply_mrdi, apply_wrdi
+
 
 class JFits:
     """
@@ -1266,10 +1268,14 @@ class JFits:
     def __add__(self, other: "JFits") -> "JFits":
         """
         Add two JFits objects together while propagating uncertainties.
+
+        If other is not a JFits object, it is assumed to be a scalar and added to the SCI extension only.
         """
 
-        if not isinstance(other, JFits) and other == 0:
-            return self.copy() # adding zero returns a copy of self --> support for sum()
+        if not isinstance(other, JFits):
+            out = self.copy()
+            out._set_data("SCI", self.data + other)
+            return out
 
         assert isinstance(other, JFits), "Can only add JFits objects."
         assert self.shape == other.shape, f"Data shapes must match for addition. Got {self.shape} and {other.shape}."
@@ -1316,7 +1322,12 @@ class JFits:
         """
         Multiply JFits data by a scalar while propagating uncertainties.
         """
-        assert isinstance(scalar, (int, float)), "Can only multiply by a scalar."
+        if not isinstance(scalar, (int, float)):
+            try:
+                scalar = float(scalar)
+            except Exception:
+                raise TypeError(f"Cannot convert {scalar} to float for multiplication.")
+        # assert isinstance(scalar, (int, float)), "Can only multiply by a scalar."
         result = self.copy()
 
         for ext in list(result.hdul):
@@ -1365,7 +1376,7 @@ class JFits:
         """
         Divide JFits data by a scalar while propagating uncertainties.
         """
-        assert isinstance(scalar, (int, float)), "Can only divide by a scalar."
+        #assert isinstance(scalar, (int, float)), "Can only divide by a scalar."
         assert scalar != 0, "Cannot divide by zero."
         return self * (1 / scalar)
     
@@ -1460,7 +1471,12 @@ class JFits:
         return out
     
     @staticmethod
-    def apply_rdi(image_jfits:"JFits", reference_jfits:"JFits", mask: np.ndarray = None, allow_intercept:bool = True) -> "JFits":
+    def apply_rdi(
+        image_jfits:"JFits",
+        reference_jfits:"JFits",
+        mask: np.ndarray = None,
+        allow_intercept:bool = True
+    ) -> "JFits":
         """
         Apply Reference Differential Imaging (RDI) by subtracting the reference image from the science image. Finds the optimal scaling factor to minimize the residuals.
         Unlike the standard `apply_rdi` function, this one propagates uncertainties.
@@ -1492,6 +1508,75 @@ class JFits:
         
         scale_factor = np.sum(image_jfits.data[mask] * reference_jfits.data[mask]) / np.sum(reference_jfits.data[mask]**2)
         return image_jfits - scale_factor * reference_jfits
+
+    @staticmethod
+    def apply_brdi(
+        image_jfits:"JFits",
+        reference_jfits:list["JFits"],
+        mask: np.ndarray = None,
+        flux_ratios: list=None,
+        metadata:dict = {}
+    ) -> "JFits":
+        """
+        Wrapper around `apply_rdi` function with uncertainty
+        propagation.
+        """
+        if not isinstance(reference_jfits, list):
+            reference_jfits = [reference_jfits]
+        
+        metadata = {}
+        apply_brdi(image_jfits.data, [r.data for r in reference_jfits], mask=mask, flux_ratios=flux_ratios, metadata=metadata)
+        i = metadata["index"]
+        scale = metadata["scale"]
+        intercept = metadata["intercept"]
+
+        return image_jfits - (scale * reference_jfits[i] + intercept)
+
+    @staticmethod
+    def apply_mrdi(
+        image_jfits:"JFits",
+        reference_jfits:list["JFits"],
+        mask: np.ndarray = None,
+    ) -> "JFits":
+        """
+        Wrapper around `apply_mrdi` function with uncertainty
+        propagation.
+        """
+        if not isinstance(reference_jfits, list):
+            reference_jfits = [reference_jfits]
+
+        metadata = {}
+        apply_mrdi(image_jfits.data, [r.data for r in reference_jfits], mask=mask, metadata=metadata)
+
+        residuals = image_jfits.copy()
+        for i, r in enumerate(reference_jfits):
+            residuals -= metadata["coeffs"][i] * r
+        residuals -= metadata["intercept"]
+        return residuals
+
+    @staticmethod
+    def apply_wrdi(
+        image_jfits:"JFits",
+        reference_jfits:list["JFits"],
+        mask: np.ndarray = None,
+    ) -> "JFits":
+        """
+        Wrapper around `apply_wrdi` function with uncertainty
+        propagation.
+        """
+        if not isinstance(reference_jfits, list):
+            reference_jfits = [reference_jfits]
+
+        metadata = {}
+        apply_mrdi(image_jfits.data, [r.data for r in reference_jfits], mask=mask, metadata=metadata)
+
+        residuals = image_jfits.copy()
+        for i, r in enumerate(reference_jfits):
+            residuals -= metadata["coeffs"][i] * r
+        residuals -= metadata["intercept"]
+        return residuals
+
+    
 
     @staticmethod
     def rot90(jfits: "JFits", k: int = 1) -> "JFits":

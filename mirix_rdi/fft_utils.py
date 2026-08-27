@@ -194,7 +194,13 @@ def rotate_image(image_array2d: np.ndarray, angle_deg: float, keep_shape: bool =
 
 
 
-def apply_rdi(image_array2d:np.ndarray, reference_array2d:np.ndarray, mask: np.ndarray = None, allow_intercept:bool = True) -> np.ndarray:
+def apply_rdi(
+    image_array2d:np.ndarray,
+    reference_array2d:np.ndarray,
+    mask: np.ndarray = None,
+    allow_intercept:bool = True,
+    metadata: dict = {}
+) -> np.ndarray:
     """
     Apply Reference Differential Imaging (RDI) by subtracting the reference image from the science image. Finds the optimal scaling factor to minimize the residuals.
 
@@ -208,24 +214,40 @@ def apply_rdi(image_array2d:np.ndarray, reference_array2d:np.ndarray, mask: np.n
         A boolean mask to define the fitting region. If None, the full image is used.
     allow_intercept : bool, optional
         If True, allows for a constant offset (intercept) in the scaling. Should not matter if background subtraction is applied.
+    metadata : dict, optional
+        A dictionary to store the computed scale and intercept values. If provided, the function will update this dictionary in place.
 
     Returns
     -------
     np.ndarray
         RDI-processed image as a 2D array.
+
+    Notes
+    -----
+    The metadata dictionary will be updated with the following keys:
+    - "scale": the scaling factor used for the reference image.
+    - "intercept": the intercept used for the reference image.
+    - "coeffs": same as scale.
     """
-    if mask is None:
-        mask = np.ones_like(image_array2d, dtype=bool)
 
-    if allow_intercept:
-        image_array2d = image_array2d - np.nanmean(image_array2d[mask])
-        reference_array2d = reference_array2d - np.nanmean(reference_array2d[mask])
+    if isinstance(reference_array2d, list):
+        assert len(reference_array2d) == 1, "If reference_array2d is a list, it must contain exactly one reference image (a 2d array)!"
+        reference_array2d = reference_array2d[0]
 
-    scale_factor = np.nansum(image_array2d[mask] * reference_array2d[mask]) / np.nansum(reference_array2d[mask]**2)
-    return image_array2d - scale_factor * reference_array2d
+    scale, intercept = get_rdi_params(image_array2d, reference_array2d, mask=mask, allow_intercept=allow_intercept)
+    metadata["scale"] = scale
+    metadata["intercept"] = intercept
+    metadata["coeffs"] = np.array([scale])
+    
+    return image_array2d - (scale * reference_array2d + intercept)
 
 
-def get_rdi_params(image_array2d:np.ndarray, reference_array2d:np.ndarray, mask: np.ndarray = None, allow_intercept:bool = True) -> tuple[float, float]:
+def get_rdi_params(
+    image_array2d:np.ndarray,
+    reference_array2d:np.ndarray,
+    mask: np.ndarray = None,
+    allow_intercept:bool = True
+) -> tuple[float, float]:
     """
     Get the optimal scaling factor and intercept for Reference Differential Imaging (RDI) by minimizing the residuals.
 

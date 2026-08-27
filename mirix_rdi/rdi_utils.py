@@ -28,7 +28,7 @@ def apply_mrdi(
     max_iter: int = 1000,
     verbose: Literal[0,1,2] = 0,
     tolerance: float = 1e-10,
-    metadata: dict = None
+    metadata: dict = {}
 ) -> np.ndarray:
     """
     Applies multilinear RDI to a science image given a list of reference images.
@@ -72,9 +72,6 @@ def apply_mrdi(
     assert mask.shape == science_image.shape, "Mask must have the same shape as the images!"
     if np.sum(mask) < 10:
         raise ValueError("Mask must contain at least 10 pixels!")
-
-    if metadata is None:
-        metadata = {}
     
     # ----------------------- #
     # !-- Multilinear FIT --! #
@@ -113,7 +110,7 @@ def apply_brdi(
     reference_images:list[np.ndarray],
     mask: np.ndarray = None,
     flux_ratios:list = None,
-    metadata: dict = None
+    metadata: dict = {}
 ) -> np.ndarray:
     """
     Applies RDI with the best image among references.
@@ -146,6 +143,7 @@ def apply_brdi(
     - "index": the index of the best reference image in the input list.
     - "scale": the scaling factor used for the best reference image.
     - "intercept": the intercept used for the best reference image.
+    - "coeffs": a 1D array of length equal to the number of reference images, with scale at the index of the best reference image and 0 elsewhere.
     """
     if isinstance(reference_images, np.ndarray):
         assert reference_images.shape == science_image.shape, "If reference_images is a numpy array (rdi with only one reference), it must have the same shape as the science image!"
@@ -160,9 +158,6 @@ def apply_brdi(
     assert mask.shape == science_image.shape, "Mask must have the same shape as the images!"
     if np.sum(mask) < 10:
         raise ValueError("Mask must contain at least 10 pixels!")
-
-    if metadata is None:
-        metadata = {}
 
     if flux_ratios is not None:
         assert len(flux_ratios) == len(reference_images), "Number of flux ratios must match number of reference images!"
@@ -198,6 +193,8 @@ def apply_brdi(
         metadata["scale"], metadata["intercept"] = get_rdi_params(
             science_image, reference_images[best_reference_index], mask
         )
+    metadata["coeffs"] = np.array([1 if i == best_reference_index else 0 for i in range(len(reference_images))]) * metadata["scale"]
+
     return best_rdi_image
     
 
@@ -207,7 +204,7 @@ def apply_wrdi(
     mask: np.ndarray = None,
     gamma: float = 1.0,
     fluxes: list[float] = None,
-    metadata: dict = None
+    metadata: dict = {}
 ):
     """
     Applied weighted RDI to a science image given a list of reference images and their corresponding fluxes.
@@ -244,8 +241,6 @@ def apply_wrdi(
     - "coeffs": the weights used for each reference image.
     - "intercept": the intercept used for the best fit model.
     """
-    if metadata is None:
-        metadata = {}
     
     # 1. Measure the fluxes of each PSF
     if fluxes is None:
@@ -283,7 +278,7 @@ def apply_pca(
     pca_masks:list[np.ndarray] = None,
     sharpness:float = 0,
     n_components:int = None,
-    metadata: dict = None
+    metadata: dict = {}
 ):
     """
     Applies PCA-based RDI to a science image given a list of reference images.
@@ -330,9 +325,6 @@ def apply_pca(
     sum_of_masks = np.sum(np.array(pca_masks, dtype=int), axis=0)
     assert np.all(sum_of_masks == 1), "The masks must not intersect and their union must cover the full image!"
     assert all([np.sum(mask) >= 2 * len(reference_images) for mask in pca_masks]), "Each mask must contain at least 2 times more pixels than reference images!"
-
-    if metadata is None:
-        metadata = {}
 
     # ----------- #
     # !-- PCA --! #
@@ -383,73 +375,3 @@ def apply_pca(
     pca_model = pca_model.reshape(science_image.shape)
     return science_image - pca_model
             
-                
-            
-"""            
-
-# ========================= #
-# !   Error Propagation   ! #
-# ========================= #
-
-def propagate_errors(error_maps2D: list[np.ndarray], coeffs: np.ndarray) -> np.ndarray:
-    ""
-    Propagate errors / uncertainties through a multilinear combination (for instance,
-    RDI with one reference corresponds more or less to a linear combination
-    with +1 and -1 or -scale).
-    
-    Parameters
-    ----------
-    error_maps2D : list[np.ndarray]
-        n_image 2D arrays of shape (height, width) containing the error maps for each image. Assumed to be standard
-        deviations (1-sigma uncertainties) and not variances.
-    coeffs : np.ndarray
-        1D array of shape (n_images,) containing the coefficients of the linear combination.
-    ""
-    assert len(error_maps2D) == len(coeffs), "Number of error maps must match number of coefficients!"
-    assert all([err_map.shape == error_maps2D[0].shape for err_map in error_maps2D]), "All error maps must have the same shape!"
-    
-    out = np.zeros_like(error_maps2D[0])
-    for err_map, coeff in zip(error_maps2D, coeffs):
-        out += (coeff**2) * (err_map**2)
-    out = np.sqrt(out)
-    return out
-
-
-
-def propagate_mrdi(
-    science_error:np.ndarray,
-    reference_errors:list[np.ndarray],
-):
-    ""
-    Propagate errors through a multilinear RDI process. Retrieves the last used
-    coefficients from `get_rdi_lastfit_params('mrdi')`. You mustn't have run
-    anothr mrdi fit in the meantime.
-    ""
-    coefficients = get_rdi_lastfit_params('mrdi').get('coeffs', None)
-    n_references = get_rdi_lastfit_params('mrdi').get('n_references', None)
-    assert len(reference_errors) == n_references, "Number of reference error maps must match number of references used in the last mrdi fit!"
-    assert coefficients is not None, "No coefficients found for the last mrdi fit! Maybe you didn't run mrdi yet?"
-    
-    true_coefficients = coefficients[:-2]  # remove offset coefficients
-    rdi_error = propagate_errors([science_error] + reference_errors, np.concatenate(([1], -true_coefficients)))
-    return rdi_error
-
-def propagate_brdi(
-    science_error:np.ndarray,
-    reference_errors:list[np.ndarray],
-):
-    ""
-    Propagate errors through a best RDI process. Retrieves the last used
-    best reference index from `get_rdi_lastfit_params('brdi')`. You mustn't have run
-    another brdi fit in the meantime.
-    ""
-    best_reference_index = get_rdi_lastfit_params('brdi').get('best_reference_index', None)
-    assert best_reference_index is not None, "No best reference index found for the last brdi fit! Maybe you didn't run brdi yet?"
-    
-    rdi_error = propagate_errors(
-        [science_error, reference_errors[best_reference_index]],
-        [1, -get_rdi_lastfit_params('brdi').get('scaling_factor', 1)]
-    )
-    return rdi_error
-    
-"""
