@@ -1094,6 +1094,32 @@ class JFits:
             [-np.sin(rotation_angle_rad), np.cos(rotation_angle_rad)]])
         return -sep_rotated[0], sep_rotated[1] # since ra increases to the east (left)
 
+    def radec2sep(self, ra_sep: float, dec_sep: float) -> tuple[float, float]:
+        """
+        Converts a separation in RA and Dec to a separation (x, y), based on the WCS of the present `JFits` object.
+
+        Parameters
+        ----------
+        ra_sep: float
+            The separation in RA.
+        dec_sep: float
+            The separation in Dec.
+
+        Returns
+        -------
+        sep_x: float
+            The separation along the x-axis (horizontal).
+        sep_y: float
+            The separation along the y-axis (vertical).
+        """
+        # 1. Get the rotation angle
+        rotation_angle_rad = self._get_rotation_angle()
+        # 2. Rotate the separation vector by the negative rotation angle
+        sep_rotated = np.array([-ra_sep, dec_sep]) @ np.array([
+            [np.cos(-rotation_angle_rad), np.sin(-rotation_angle_rad)],
+            [-np.sin(-rotation_angle_rad), np.cos(-rotation_angle_rad)]])
+        return sep_rotated[0], sep_rotated[1]
+
     # -------------------------- #
     # !-- Combine N Collapse --! #
     # -------------------------- #
@@ -1979,7 +2005,8 @@ class JFits:
             This allows to avoid including background observations in the search.
         select_substrings : str or list of str, optional
             Substrings to select in the target names. If None, no substrings are selected. This allows to specifically select
-            background observations if needed, for instance by setting select_substrings=["background", "bkg", "offset"].
+            background observations if needed, for instance by setting select_substrings=["background", "bkg", "offset"],
+            which triggers if ANY of the substrings is present in the taget name.
         
         Notes
         -----
@@ -2099,7 +2126,9 @@ class JFits:
                 
         # 4. Filter files based on types
         if types is not None:
-            all_files = [f for f in all_files if any(f.endswith(f"{t}.fits") for t in types) and f.startswith("jw")]
+            all_files = [f for f in all_files if any(f.endswith(f"{t}.fits") for t in types) and os.path.basename(f).startswith("jw")]
+        else:
+            all_files = [f for f in all_files if os.path.basename(f).startswith("jw")]
 
         # 5. Filter files based on the other criteria
         matching_files = []
@@ -2116,9 +2145,9 @@ class JFits:
                     jf._target.lower().replace(" ", "").replace("_","").replace("-","").replace("*","").strip() in targets
             ):
                 continue
-            if reject_substrings is not None and any(substring in jf.target.lower() for substring in reject_substrings):
+            if reject_substrings is not None and any(substring.lower() in jf.target.lower() for substring in reject_substrings):
                 continue
-            if select_substrings is not None and not any(substring in jf.target.lower() for substring in select_substrings):
+            if select_substrings is not None and not any(substring.lower() in jf.target.lower() for substring in select_substrings):
                 continue
             if filters is not None and jf.filter.lower() not in [f.lower() for f in filters]:
                 continue
