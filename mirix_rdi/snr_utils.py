@@ -443,10 +443,9 @@ def get_corrected_snr(
     return snr_map_corrected
 
 
-
-# ------------------------ #
-# !-- Detection Limits --! #
-# ------------------------ #
+# ------------------------- #
+# !-- Flux Measurements --! #
+# ------------------------- #
 
 def flux2snr_factor(
     image_array2d: np.ndarray,
@@ -530,6 +529,12 @@ def flux2snr_factor(
     A_1sigma_corrected = A_1sigma * scale
     return A_1sigma_corrected
 
+
+
+
+# ------------------------ #
+# !-- Detection Limits --! #
+# ------------------------ #
 
 def get_detlim_map(
     image_array2d: np.ndarray,

@@ -333,6 +333,7 @@ def apply_pca(
     pca_model = np.zeros_like(science_image).flatten() # we will reshape at the end
     metadata["knee_points"] = []
     metadata["n_components"] = []
+    metadata["components"] = [] # list of list of image, shape (n_mask, n_images, image_shape)
         
     with Task("Performing PCA"):
         pb = ProgressBar(pca_masks) if len(pca_masks) > 1 else pca_masks
@@ -345,6 +346,7 @@ def apply_pca(
             
             # 2. Compute SVD
             U, S, VT = np.linalg.svd(X_centered, full_matrices=False)
+            metadata["components"].append([U[:, i].T for i in range(U.shape[1])]) # shape (n_components, n_pixels_in_mask)
             
             # 3. Find optimal number of components using the elbow method
             from kneed import KneeLocator
@@ -358,6 +360,7 @@ def apply_pca(
                 k = n_components
                 assert k <= len(S), f"n_components must be less than or equal to the number of reference images ({len(S)})! Got {k}."
             metadata["n_components"].append(k)
+
             
             # 4. Project science image onto PCA basis
             y = science_image[mask].flatten()
@@ -366,6 +369,13 @@ def apply_pca(
             coefficients = U_k.T @ y_centered  # shape (k,)
             y_pca_model = U_k @ coefficients #+ X_mean.flatten()  # shape (n_pixels,)
             pca_model[mask.flatten()] = y_pca_model
+
+    # reshape components metadata to 2d images (with zeros outside the mask)
+    for i, mask in enumerate(pca_masks):
+        for j in range(len(metadata["components"][i])):
+            component_image = np.zeros_like(science_image)
+            component_image[mask] = metadata["components"][i][j]
+            metadata["components"][i][j] = component_image
     
     
     # ------------- #

@@ -1005,7 +1005,7 @@ class JFits:
         dx, dy = get_optimal_shift(image_array2d, self.data, max_shift=max_shift, auto_initialize=auto_initialize)
         self.shift(dx, dy, no_subpix=no_subpix)
 
-    def _get_rotation_angle(self) -> float:
+    def get_rotation(self) -> float:
         """
         Finds the rotation angle in radians to align the image
         with north up, based on the WCS of the present `JFits` object.
@@ -1056,7 +1056,7 @@ class JFits:
         """
         from scipy.ndimage import rotate
 
-        rotation_angle_deg = np.degrees(self._get_rotation_angle()) if rotation_angle_deg is None else rotation_angle_deg
+        rotation_angle_deg = np.degrees(self.get_rotation()) if rotation_angle_deg is None else rotation_angle_deg
         return rotate(
             image_array2d,
             rotation_angle_deg,
@@ -1087,7 +1087,7 @@ class JFits:
             The separation in Dec in same units as input.
         """
         # 1. Get the rotation angle
-        rotation_angle_rad = self._get_rotation_angle()
+        rotation_angle_rad = self.get_rotation()
         # 2. Rotate the separation vector by the rotation angle
         sep_rotated = np.array([sep_x, sep_y]) @ np.array([
             [np.cos(rotation_angle_rad), np.sin(rotation_angle_rad)],
@@ -1113,7 +1113,7 @@ class JFits:
             The separation along the y-axis (vertical).
         """
         # 1. Get the rotation angle
-        rotation_angle_rad = self._get_rotation_angle()
+        rotation_angle_rad = self.get_rotation()
         # 2. Rotate the separation vector by the negative rotation angle
         sep_rotated = np.array([-ra_sep, dec_sep]) @ np.array([
             [np.cos(-rotation_angle_rad), np.sin(-rotation_angle_rad)],
