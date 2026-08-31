@@ -16,6 +16,102 @@ import astropy.units as u
 
 
 
+# ----------------------- #
+# !-- Custom Colormap --! #
+# ----------------------- #
+
+from matplotlib.colors import ListedColormap
+from matplotlib.colors import LinearSegmentedColormap
+
+cmap_high_default = LinearSegmentedColormap.from_list(
+    "cmap_high_default",
+    ["orange", "red"],
+)
+
+def _make_snr_cmap(
+    cmap_low="viridis",
+    cmap_high=cmap_high_default,
+    threshold = 0.75,
+):
+    """
+    Creates a colomap with a sudden discontinuity at a given threshold.
+    """
+    n_low = int(round(256 * threshold))
+    n_high = 256 - n_low
+
+    colors = np.vstack([
+        plt.get_cmap(cmap_low)(np.linspace(0, 1, n_low)),
+        plt.get_cmap(cmap_high)(np.linspace(0, 1, n_high))
+    ])
+    name = f"snr[{threshold:.2f}]"
+    return ListedColormap(colors, name=name)
+
+class SNRNorm(Norm):
+    """
+    A normalization for the SNR colormap, which maps the value of the discontinuity to the threshold of the colormap.
+    """
+    def __init__(self, vmin, vmax, threshold=5, normalized_threshold=0.75, clip=False):
+        super().__init__(vmin=vmin, vmax=vmax, clip=clip)
+        self.norm_below = Norm(vmin=vmin, vmax=threshold, clip=clip)
+        self.norm_above = Norm(vmin=threshold, vmax=vmax, clip=clip)
+        self.threshold = threshold
+        self.nthreshold = normalized_threshold
+
+    def __call__(self, value, clip=None):
+        value, is_scalar = self.process_value(value)
+        x = value.data
+        y = np.empty_like(x, dtype=np.float64)
+
+        below = x <= self.norm_below.vmax
+        y[below] = self.norm_below(x[below]) * self.nthreshold
+        y[~below] = self.norm_above(x[~below]) * (1-self.nthreshold) + self.nthreshold
+
+        return y if not is_scalar else y.item()
+
+    def inverse(self, value):
+        y = np.asarray(value)
+        below = value <= self.nthreshold
+        x = np.empty_like(y, dtype=np.float64)
+
+        x[below] = self.norm_below.inverse(y[below] / self.nthreshold)
+        x[~below] = self.norm_above.inverse((y[~below] - self.nthreshold) / (1-self.nthreshold))
+
+        return x
+
+def _get_cmap_and_norm_for_snr(cmap_name:str, vmin:float, vmax:float):
+    """
+    Parameters
+    ----------
+    cmap_name : str
+        Expected "snr[5,0.75]" or snr[10,0.5]". The first number corresponds to the locaction
+        of the discontinuity in the colormap, and the second number corresponds to the normalized
+        value of the discontinuity in the colormap.
+    vmin : float
+        Minimum value for the colormap.
+    vmax : float
+        Maximum value for the colormap.
+    
+    Returns
+    -------
+    cmap : str
+        The colormap name to use for the plot.
+    norm : SNRNorm
+        The normalization to use for the plot.
+    """
+    # Extract the normalized threshold from the colormap name
+    assert cmap_name.startswith("snr"), "Colormap name must start with 'snr'."
+    assert cmap_name[3] == "[", "Colormap name must be of the form 'snr[threshold,normalized_threshold]'."
+    assert cmap_name[-1] == "]", "Colormap name must be of the form 'snr[threshold,normalized_threshold]'."
+    threshold, normalized_threshold = map(float, cmap_name[4:-1].split(','))
+    assert 0 < normalized_threshold < 1, "Normalized threshold must be between 0 and 1."
+
+    # remove the treshold from the colormap name
+    cmap_name = f"snr[{normalized_threshold:.2f}]"
+    return _make_snr_cmap(threshold=normalized_threshold), SNRNorm(vmin=vmin, vmax=vmax, threshold=threshold, normalized_threshold=normalized_threshold)
+
+
+
+
 # ------------------ #
 # !-- Grid utils --! #
 # ------------------ #
@@ -380,7 +476,8 @@ class RGrid:
             'viridis', 'plasma', 'inferno', 'magma', 'cividis', # perceptually uniform
             'hsv', # cyclic (for phase maps for instance)
             'bwr', # blue red diverging (for difference maps for instance)
-            'rainbow', 'jet', 'turbo', 'nipy_spectral' # non uniform, not recommended
+            'rainbow', 'jet', 'turbo', 'nipy_spectral', # non uniform, not recommended
+            "snr[5,0.75]", "snr[10,0.8]", "snr[3,0.5]" # custom SNR colormaps with discontinuity (put any two numbers you want)
         ] = 'cividis',
         colorbar_shrink:float = 1.0,
         colorbar_pad:float = 0.02,
@@ -503,12 +600,16 @@ class RGrid:
         
         Z = image
 
-        if symlog_threshold is not None and log_scale:
-            norm = SymLogNorm(linthresh=symlog_threshold, vmin=vmin, vmax=vmax)
-        elif log_scale:
-            norm = LogNorm(vmin=vmin, vmax=vmax)
+        if colormap.startswith("snr"):
+            log_scale=False # only linear scale is accepted here
+            colormap, norm = _get_cmap_and_norm_for_snr(colormap, vmin=vmin, vmax=vmax)
         else:
-            norm = Norm(vmin=vmin, vmax=vmax)
+            if symlog_threshold is not None and log_scale:
+                norm = SymLogNorm(linthresh=symlog_threshold, vmin=vmin, vmax=vmax)
+            elif log_scale:
+                norm = LogNorm(vmin=vmin, vmax=vmax)
+            else:
+                norm = Norm(vmin=vmin, vmax=vmax)
 
         mesh = plt.pcolormesh(
             self.x, self.y, Z, shading='auto',
@@ -889,7 +990,8 @@ def plot_image2d(
         'viridis', 'plasma', 'inferno', 'magma', 'cividis', # perceptually uniform
         'hsv', # cyclic (for phase maps for instance)
         'bwr', # blue red diverging (for difference maps for instance)
-        'rainbow', 'jet', 'turbo', 'nipy_spectral' # non uniform, not recommended
+        'rainbow', 'jet', 'turbo', 'nipy_spectral', # non uniform, not recommended
+        "snr[5,0.75]", "snr[10,0.8]", "snr[3,0.5]" # custom SNR colormaps with discontinuity (put any two numbers you want)
     ] = 'cividis',
     colorbar_shrink:float = 1.0,
     colorbar_pad:float = 0.02,

@@ -2130,7 +2130,34 @@ class JFits:
         else:
             all_files = [f for f in all_files if os.path.basename(f).startswith("jw")]
 
-        # 5. Filter files based on the other criteria
+        # 5. Filter based on filename
+        if filters is not None:
+            all_files = [
+                f for f in all_files
+                if any(f"filter-{filter.lower()}" in os.path.basename(f).lower() for filter in filters)
+                or not "filter-" in os.path.basename(f).lower()
+            ]
+        if pids is not None:
+            all_files = [
+                f for f in all_files
+                if any(f"pid-{pid}" in os.path.basename(f).lower() for pid in pids)
+                or not "pid-" in os.path.basename(f).lower()
+            ]
+        if observation_numbers is not None:
+            all_files = [
+                f for f in all_files
+                if any(f"obs-{obs}" in os.path.basename(f).lower() for obs in observation_numbers)
+                or not "obs-" in os.path.basename(f).lower()
+            ]
+        if dates is not None:
+            all_files = [
+                f for f in all_files
+                if any(f"date-{date}" in os.path.basename(f).lower() for date in dates)
+                or not "date-" in os.path.basename(f).lower()
+            ]
+        
+
+        # 6. Filter files based on the other criteria
         matching_files = []
         for filepath in all_files:
             try:
