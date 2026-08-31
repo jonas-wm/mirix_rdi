@@ -11,6 +11,7 @@ from .decorators import check_imports, check_paths
 from typing import Literal
 from .rgrid import RGrid
 from pathlib import Path
+import io
 
 
 from astropy.wcs import FITSFixedWarning
@@ -51,7 +52,8 @@ class JFits:
         self._memmap = memmap
         assert os.path.isfile(filepath), f"File {filepath} does not exist."
         self._filepath = filepath
-        self.hdul = fits.open(filepath, memmap=memmap)
+        self.hdul = fits.open(filepath, memmap=memmap)            
+
         if "REFOUT" in self.hdul:
             del self.hdul["REFOUT"] # let's not use this for now
         if "GROUP" in self.hdul:
@@ -1891,8 +1893,26 @@ class JFits:
         self.hdul[0].header['TGROUP'] = float(self.hdul[0].header['TGROUP']) * factor
 
 
-        
-        
+
+    # -------------- #
+    # !-- Pickle --! #
+    # -------------- #
+
+    def __getstate__(self):
+        state = self.__dict__.copy()
+        hdul = state["hdul"]
+        buffer = io.BytesIO()
+        hdul.writeto(buffer)
+        state["hdul"] = buffer.getvalue()
+        return state
+
+    def __setstate__(self, state):
+        hdul_bytes = state["hdul"]
+        state["hdul"] = fits.open(
+            io.BytesIO(hdul_bytes),
+            memmap=False,
+        )
+        self.__dict__.update(state)
     
 
     # ---------- #
