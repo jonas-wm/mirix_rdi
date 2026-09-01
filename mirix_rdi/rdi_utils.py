@@ -110,7 +110,8 @@ def apply_brdi(
     reference_images:list[np.ndarray],
     mask: np.ndarray = None,
     flux_ratios:list = None,
-    metadata: dict = {}
+    metadata: dict = {},
+    loss_func: callable = lambda residuals, mask: np.nansum(residuals[mask]**2)
 ) -> np.ndarray:
     """
     Applies RDI with the best image among references.
@@ -131,6 +132,8 @@ def apply_brdi(
     metadata : dict, optional
         Metadata that will be modified in place to include the best reference index, and the scaling factor
         used for the best reference image. This is useful for error propagation.
+    loss_func : callable, optional
+        A function that takes the residuals and the mask as input, and returns a scalar loss value.
 
     Returns
     -------
@@ -177,8 +180,9 @@ def apply_brdi(
         if flux_ratios is None:
             residuals = apply_rdi(science_image, reference, mask)
         else:
-            residuals = science_image - reference
-        loss = np.nansum(residuals[mask]**2)
+            residuals = science_image - reference * flux_ratios[i]
+
+        loss = loss_func(residuals, mask)
         if loss < best_loss:
             best_loss = loss
             best_rdi_image = residuals

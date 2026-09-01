@@ -690,6 +690,79 @@ def get_detlim_curve(
     return r, azimutal_median * factor
 
 
+def get_flux(
+    image_array2d: np.ndarray,
+    psf_or_filter:np.ndarray|str,
+    weights: np.ndarray | bool | None = True,
+    snr_map: np.ndarray = None,
+    scale: float = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """
+    Measures the flux from residuals.
+    
+    Parameters
+    ----------
+    image_array2d : np.ndarray
+        2D array representing the image. From this image, the local noise is estimated by calculating the
+        azimutal standard deviation profile.
+    psf_or_filter : np.ndarray or str
+        The PSF kernel used for the convolution in the SNR calculation. Will be automatically normalized to 1.
+    weights : np.ndarray | None, optional
+        2D array representing the weights used for the variance-weighted convolution in the SNR calculation.
+        If None (or False), no variance-weighting will be applied (the weights will be ones). If True, the weights will be computed as
+        the inverse of the local noise estimate (i.e., rp2d**(-2)). By default None.
+    snr_map : np.ndarray, optional
+        If None, the SNR map will be computed from the image and the noise map. By default None.
+    scale : float, optional
+        Sometimes, the computed SNR map is biased by correlated noise (for instance the detector response or the image processing).
+        In this case, the SNR map should be corrected by applying a scaling factor and an additive offset (see `get_snr_correction` for details).
+        The resulting SNR map has a different SNR to flux conversion factor, which changes the detection limit. This parameter allows to correct for this effect.
+        If None, no correction will be applied. By default None. If provided, the snr_map should be provided as well, and should be the corrected SNR map
+        (i.e., after applying the scale and offset).
+        This is only important for the scaling of the uncertainty on the outputted flux.
+
+    Returns
+    -------
+    flux_map : np.ndarray
+        2D array representing the flux map of the image.
+    sigma_upper : np.ndarray
+        2D array representing the upper uncertainty on the flux map of the image.
+    sigma_lower : np.ndarray
+        2D array representing the lower uncertainty on the flux map of the image. Negative.
+    
+    Notes
+    -----
+    The signal estimator is defined as:
+    ```
+    S = convolve((W * I), PSF) = A (convolve(W, PSF**2)) if I = A PSF_shifted
+    Var(S) = convolve((W^2 * Var(I)), PSF^2)
+    A_1sigma = noise_map / (convolve(W, PSF**2))
+    ```
+    with `W` the weights used (should correspond to 1/Var(I) for optimal SNR), `I` the input image and
+    `Var(I)` the square of the noise map. `A_1sigma` is the conversion factor from SNR to flux:
+    ```
+    SNR(injected_flux) = injected_flux / A_1sigma
+
+    Internally, this function just call `get_detlim_map` for 0sigma, 1sigma and -1sigma
+    ```
+    """
+    flux, flux_lower, flux_upper = get_detlim_map(
+        image_array2d=image_array2d,
+        psf_or_filter=psf_or_filter,
+        weights=weights,
+        n_sigmas=[0, -1, 1],
+        snr_map=snr_map,
+        method="bayesian",
+        scale=scale
+    )
+    # whenever nan, set to lowest value in the map
+    flux[np.isnan(flux)] = np.nanmin(flux)
+    flux_lower[np.isnan(flux_lower)] = np.nanmin(flux_lower)
+    flux_upper[np.isnan(flux_upper)] = np.nanmin(flux_upper)
+
+    return flux, flux_upper - flux, flux_lower - flux
+
+
 # -------------------- #
 # !-- Aperture SNR --! #
 # -------------------- #

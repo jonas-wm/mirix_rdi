@@ -1003,7 +1003,7 @@ class JFits:
 
         Parameters
         ----------
-        image_array2d: np.ndarray
+        image_array2d: np.ndarray | JFits
             A 2D image to which the present image will be aligned, for optimal RDI.
         no_subpix: bool
             If True, only apply the integer part of the shift, and ignore the fractional part.
@@ -1015,6 +1015,9 @@ class JFits:
             pixels. This works very well for MIRI Imaging, but not coronagraphy, as it might try
             to align different blobs of the coronagraphic PSFs.
         """
+        if isinstance(image_array2d, JFits):
+            image_array2d = image_array2d.data
+
         assert self.ndim == 2, "Alignement is only implemented for 2D images."
         from .fft_utils import get_optimal_shift
         dx, dy = get_optimal_shift(image_array2d, self.data, max_shift=max_shift, auto_initialize=auto_initialize)
@@ -1556,7 +1559,8 @@ class JFits:
         reference_jfits:list["JFits"],
         mask: np.ndarray = None,
         flux_ratios: list=None,
-        metadata:dict = {}
+        metadata:dict = {},
+        loss_func: callable = lambda residuals, mask: np.nansum(residuals[mask]**2)
     ) -> "JFits":
         """
         Wrapper around `apply_rdi` function with uncertainty
@@ -1566,7 +1570,7 @@ class JFits:
             reference_jfits = [reference_jfits]
         
         metadata = {}
-        apply_brdi(image_jfits.data, [r.data for r in reference_jfits], mask=mask, flux_ratios=flux_ratios, metadata=metadata)
+        apply_brdi(image_jfits.data, [r.data for r in reference_jfits], mask=mask, flux_ratios=flux_ratios, metadata=metadata, loss_func=loss_func)
         i = metadata["index"]
         scale = metadata["scale"]
         intercept = metadata["intercept"]
@@ -1600,6 +1604,7 @@ class JFits:
         image_jfits:"JFits",
         reference_jfits:list["JFits"],
         mask: np.ndarray = None,
+        gamma: float = 1.0,
     ) -> "JFits":
         """
         Wrapper around `apply_wrdi` function with uncertainty
@@ -1609,13 +1614,22 @@ class JFits:
             reference_jfits = [reference_jfits]
 
         metadata = {}
-        apply_mrdi(image_jfits.data, [r.data for r in reference_jfits], mask=mask, metadata=metadata)
+        apply_wrdi(image_jfits.data, [r.data for r in reference_jfits], mask=mask, metadata=metadata, gamma=gamma)
 
         residuals = image_jfits.copy()
         for i, r in enumerate(reference_jfits):
             residuals -= metadata["coeffs"][i] * r
         residuals -= metadata["intercept"]
         return residuals
+
+    #@staticmethod
+    #def apply_pca(
+    #    image_jfits:"JFits",
+    #    reference_jfits:list["JFits"],
+    #    mask: np.ndarray = None,
+    #    n_components: int = 1,
+    #) -> "JFits":
+    #    pass
 
     
 

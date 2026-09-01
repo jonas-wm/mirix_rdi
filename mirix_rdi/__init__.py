@@ -19,8 +19,7 @@ from .fft_utils import convolve_image, get_optimal_kernel
 from .fft_utils import apply_rdi, get_rdi_params
 
 # 4. Flux measurement
-from .flux_measurement_utils import measure_flux, get_flux, get_corrected_kernel
-
+from .flux_measurement_utils import measure_flux
 # 5. JWST file wrapper
 from .jwst_fits import JFits
 
@@ -39,6 +38,7 @@ from .snr_utils import get_radial_profile, get_radial_profile_2D, nanmedstd
 from .snr_utils import get_detlim_map, get_detlim_curve, flux2snr_factor
 from .snr_utils import get_gaussian_kernel, get_aperture_kernel
 from .snr_utils import get_small_sample_correction_map
+from .snr_utils import get_flux
 
 # 10. Grid
 from .rgrid import RGrid, plot_image2d, plot_north_east
