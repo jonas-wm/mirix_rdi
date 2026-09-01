@@ -53,8 +53,11 @@ def remove_bad_pixels(image_array2d:np.ndarray, threshold:float = 4, window_size
         shifted_images.pop(len(shifted_images) // 2)
 
         # 2. Compute mean and std images
-        mean_image = np.nanmean(shifted_images, axis=0)
-        std_image = np.nanstd(shifted_images, axis=0, ddof=1)
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", category=RuntimeWarning)
+            mean_image = np.nanmean(shifted_images, axis=0)
+            std_image = np.nanstd(shifted_images, axis=0, ddof=1)
 
         # 3. Identify bad pixels
         deviation_image = (image_array2d - mean_image) / std_image
@@ -111,7 +114,10 @@ def fill_nans_image(image_array2d:np.ndarray, window_size:int = 5, repeat:bool =
     ]
 
     # 4. Average out
-    averaged_image = np.nanmedian(shifted_images, axis=0)
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", category=RuntimeWarning)
+        averaged_image = np.nanmedian(shifted_images, axis=0)
 
     # 5. Fill bad pixels
     filled_image = image_array2d.copy()
@@ -332,6 +338,7 @@ def get_optimal_shift(image_array2d:np.ndarray, reference_array2d:np.ndarray, ma
         initial_guess = (0, 0)
 
     if max_shift is not None:
+        initial_dx, initial_dy = initial_guess
         if np.abs(initial_dx) > max_shift or np.abs(initial_dy) > max_shift:
             initial_guess = (0, 0)
     

@@ -48,10 +48,13 @@ def remove_background_2dquantiles(image_array2d:np.ndarray, quantile:float = 0.5
     """
     Remove background from an image by subtracting the specified quantile along both axes.
     """
-    bkg1 = np.nanquantile(image_array2d, quantile, axis=0)
-    image_array2d = image_array2d - bkg1[np.newaxis, :]
-    bkg2 =  np.nanquantile(image_array2d, quantile, axis=1)
-    bkgsub_image = image_array2d - bkg2[:, np.newaxis]
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", category=RuntimeWarning)
+        bkg1 = np.nanquantile(image_array2d, quantile, axis=0)
+        image_array2d = image_array2d - bkg1[np.newaxis, :]
+        bkg2 =  np.nanquantile(image_array2d, quantile, axis=1)
+        bkgsub_image = image_array2d - bkg2[:, np.newaxis]
     return bkgsub_image
 
 def remove_background_poly(image_array2d:np.ndarray, degree:int = 3) -> np.ndarray:

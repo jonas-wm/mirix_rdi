@@ -68,6 +68,19 @@ class JFits:
         for key in self.miri_coronagraph_centers.keys():
             self.miri_coronagraph_centers[key] = np.array(self.miri_coronagraph_centers[key]) - self.image_center
 
+    def __eq__(self, other) -> bool:
+        """
+        Checks if two JFits objects are equal. They are considered equal if they have the same filepath.
+        """
+        if not isinstance(other, JFits):
+            return False
+        return self._filepath == other._filepath
+
+    def __hash__(self) -> int:
+        """
+        Returns a hash of the JFits object, based on the filepath.
+        """
+        return hash(self._filepath)
 
     def copy(self) -> 'JFits':
         """
