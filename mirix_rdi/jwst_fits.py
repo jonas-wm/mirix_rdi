@@ -1919,6 +1919,62 @@ class JFits:
         self.hdul[0].header['EFFINTTM'] = float(self.hdul[0].header['EFFINTTM']) * factor
         self.hdul[0].header['TGROUP'] = float(self.hdul[0].header['TGROUP']) * factor
 
+    def inject(
+        self, flux,
+        x: float = None,
+        y: float = None,
+        r: float = None,
+        theta_deg: float = None
+    ) -> None:
+        """
+        Injects a point source at the given separation.
+
+        Parameters
+        ----------
+        flux : float
+            The flux of the point source in the same units as the data.
+        x : float, optional
+            The x-coordinate of the point source in pixels. If not provided, must provide r and theta.
+        y : float, optional
+            The y-coordinate of the point source in pixels. If not provided, must provide r and theta.
+        r : float, optional
+            The radial separation of the point source from the center in arcseconds. If not provided, must provide x and y.
+        theta_deg : float, optional
+            The position angle of the point source in degrees. If not provided, must provide x and y.
+            In the current rotated frame, not in the frame where North points up.
+        
+        Notes
+        -----
+        This method modifies the data in place. It does not return a new JFits object.
+        It also assumes that the star is centered in the image.
+
+        The injected PSF is generated in the absence of a coronagraphic mask (so that the psf
+        itself is independant of the position). With a coronagraph, this is only accurate
+        far from the mask (at large separations).
+        """
+        psf = self.stpsf(wfe=False, _remove_coronagraphic_mask=True)
+        
+        if x is not None:
+            assert y is not None, "If x is provided, y must also be provided."
+            assert r is None and theta_deg is None, "If x and y are provided, r and theta must not be provided."
+        elif r is not None:
+            assert theta_deg is not None, "If r is provided, theta must also be provided."
+            x_pix = r / self.pixel2arcsec * np.cos(np.radians(theta_deg))
+            y_pix = r / self.pixel2arcsec * np.sin(np.radians(theta_deg))
+        else:
+            raise ValueError("Either x and y or r and theta must be provided.")
+        if r is not None:
+            x = r * np.cos(np.radians(theta_deg))
+            y = r * np.sin(np.radians(theta_deg))
+
+        x_pix = x / self.pixel2arcsec
+        y_pix = y / self.pixel2arcsec
+
+        from .fft_utils import shift_image
+        shifted_psf = shift_image(psf, dx=x_pix, dy=y_pix)
+        self.data += flux * shifted_psf
+        
+
 
 
     # -------------- #

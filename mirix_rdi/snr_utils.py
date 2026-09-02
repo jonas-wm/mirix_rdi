@@ -18,7 +18,7 @@ from typing import Literal
 # let's cache the generated PSF so that we don't have to re-generate it every time
 kernel_psfs = {}
 
-def _get_kernel(psf_or_filter):
+def _get_kernel(psf_or_filter) -> np.ndarray:
     """
     If a 2D PSF is provided (2D array), it will be returned normalized.
     """
@@ -502,30 +502,28 @@ def flux2snr_factor(
     # 1. Get kernel
     psf = _get_kernel(psf_or_filter)
 
-    # 2. Get local noise estimate (necessary for defining PSF weighting)
-    r, rp = get_radial_profile(image_array2d, aggregate_func=nanmedstd, bin_size = 3)
-    r, rp2d = get_radial_profile_2D(r, rp, image_array2d) # rp2d is sigma
-    
-    noise_map = rp2d
-
-    # 3. Get the weights for the variance-weighted convolution
+    # 2. Get the weights for the variance-weighted convolution
     if weights is None or weights is False:
         variance_weights = np.ones_like(image_array2d)
     elif weights is True:
+        r, rp = get_radial_profile(image_array2d, aggregate_func=nanmedstd, bin_size = 3)
+        r, rp2d = get_radial_profile_2D(r, rp, image_array2d) # rp2d is sigma
+            
+        noise_map = rp2d
         variance_weights = noise_map**(-2)
     else:
         variance_weights = weights
 
-    # 4. Generate the signal noise map from the pixel noise map
+    # 3. Generate the signal noise map from the pixel noise map
     noise_map = get_noise_map(
-        noise_map,
+        image_array2d=image_array2d,
         psf_or_filter=psf,
         weights=variance_weights,
     )
     convolved_weights = fftconvolve(variance_weights, psf**2, mode='same')
     A_1sigma = noise_map / convolved_weights
 
-    # 5. Apply the SNR correction if needed
+    # 4. Apply the SNR correction if needed
     A_1sigma_corrected = A_1sigma * scale
     return A_1sigma_corrected
 
@@ -658,7 +656,7 @@ def get_detlim_curve(
     Parameters
     ----------
     detlim_map : np.ndarray
-        2D array representing the detection limit map of the image. This is the standard deviation of the signal estimator.
+        2D array representing the detection limit map of the image.
     detlim_Nsigma : int, optional
         The number of sigmas used to compute the detection limit map. By default 5.
     completeness : float, optional
@@ -797,6 +795,132 @@ def get_gaussian_kernel(
     RR = rgrid.rr # in pixels
     kernel = np.exp(-0.5 * (RR / sigma_pixels)**2)
     return kernel
+
+
+
+# ------------------ #
+# !-- Morphology --! #
+# ------------------ #
+
+def get_morphology(
+    image_array2d: np.ndarray,
+    psf_kernel,
+    alt_kernel,
+    weights: np.ndarray | bool | None = True
+):
+    """
+    Returns a SNR-like metric (following N(0,1) under the null hypothesis that there is either no source 
+    or a PSF shaped source). This helps ruling out bad pixels or evtended sources.
+
+    Parameters
+    ----------
+    image_array2d : np.ndarray
+        2D array representing the image. From this image, the local noise is estimated by calculating the azimutal standard deviation profile.
+    psf_kernel : np.ndarray
+        2D array representing the PSF kernel. Will be automatically normalized to 1.
+    alt_kernel : np.ndarray
+        2D array representing the object for which we aim to detect the morphology.
+    weights : np.ndarray | bool | None, optional
+        Passed to `get_snr`.
+
+    Returns
+    -------
+    np.ndarray
+        2D array representing the morphology metric map of the image. High deviations from zero indicate
+        that the source is not PSF-shaped.
+    """
+    # 1. Get the SNR map with the PSF kernel
+    snr_map_psf = get_snr(
+        image_array2d=image_array2d,
+        psf_or_filter=psf_kernel,
+        weights=weights
+    )
+
+    # 2. Get the SNR map with the alternative kernel
+    snr_map_alt = get_snr(
+        image_array2d=image_array2d,
+        psf_or_filter=alt_kernel,
+        weights=weights
+    )
+
+    # 3. Compute the beta ratio
+    beta = np.sqrt(np.sum(psf_kernel**2)) * np.sqrt(np.sum(alt_kernel**2)) / np.sum(psf_kernel * alt_kernel)
+    
+    # 4. Define the morphology metric
+    morphology_map = (snr_map_psf - beta * snr_map_alt) / np.sqrt(np.maximum(beta**2 - 1, 1e-16))
+    morphology_map = get_corrected_snr(morphology_map) # scales up or down in case of correlated noise, and recenters the distribution around 0
+    return morphology_map
+
+def get_badpix_morphology(
+    image_array2d: np.ndarray,
+    psf_or_filter:np.ndarray|str,
+    weights: np.ndarray | bool | None = True
+):
+    """
+    Checks for bad pixels who might generate a PSF signature.
+
+    Parameters
+    ----------
+    image_array2d : np.ndarray
+        2D array, residuals.
+    psf_or_filter : np.ndarray or str
+        Either a 2D array representing the PSF kernel or a string representing the filter name.
+    weights : np.ndarray | bool | None, optional
+        Passed to `get_snr`.
+
+    Returns
+    -------
+    np.ndarray
+        2D array representing the morphology metric map of the image. High deviations from zero indicate
+        that the source is not PSF-shaped, and might be a bad pixel.
+    """
+    # 1. Get the PSF kernel
+    psf_kernel = _get_kernel(psf_or_filter)
+
+    # 2. Get the alternative kernel
+    import copy
+    alt_kernel = copy.deepcopy(psf_kernel)
+    central_pixel_coords = np.array(alt_kernel.shape) // 2 # alt_kernel is expected to be of uneven shape
+    # remove the central pixel
+    alt_kernel[central_pixel_coords[0], central_pixel_coords[1]] = 0
+    alt_kernel /= np.sum(alt_kernel) # renormalize
+
+    return get_morphology(image_array2d, psf_kernel, alt_kernel, weights=weights)
+
+def get_galaxy_morphology(
+    image_array2d: np.ndarray,
+    psf_or_filter:np.ndarray|str,
+    weights: np.ndarray | bool | None = True
+):
+    """
+    Checks for extended sources (for instance galaxies) who might generate a PSF signature.
+
+    Parameters
+    ----------
+    image_array2d : np.ndarray
+        2D array, residuals.
+    psf_or_filter : np.ndarray or str
+        Either a 2D array representing the PSF kernel or a string representing the filter name.
+    weights : np.ndarray | bool | None, optional
+        Passed to `get_snr`.
+    """
+    # 1. Get the PSF kernel
+    psf_kernel = _get_kernel(psf_or_filter)
+
+    # 2. Set everything above the FWHM to 0
+    import copy
+    alt_kernel = copy.deepcopy(psf_kernel)
+    alt_kernel_max = np.max(alt_kernel)
+    alt_kernel_hm = alt_kernel_max / 2
+    alt_kernel[alt_kernel < alt_kernel_hm] = 0
+    alt_kernel /= np.sum(alt_kernel) # renormalize
+
+    return get_morphology(image_array2d, psf_kernel, alt_kernel, weights=weights)
+
+
+    
+    
+    
 
 
 
