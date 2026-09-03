@@ -887,35 +887,35 @@ def get_badpix_morphology(
 
     return get_morphology(image_array2d, psf_kernel, alt_kernel, weights=weights)
 
-def get_galaxy_morphology(
-    image_array2d: np.ndarray,
-    psf_or_filter:np.ndarray|str,
-    weights: np.ndarray | bool | None = True
-):
-    """
-    Checks for extended sources (for instance galaxies) who might generate a PSF signature.
-
-    Parameters
-    ----------
-    image_array2d : np.ndarray
-        2D array, residuals.
-    psf_or_filter : np.ndarray or str
-        Either a 2D array representing the PSF kernel or a string representing the filter name.
-    weights : np.ndarray | bool | None, optional
-        Passed to `get_snr`.
-    """
-    # 1. Get the PSF kernel
-    psf_kernel = _get_kernel(psf_or_filter)
-
-    # 2. Set everything above the FWHM to 0
-    import copy
-    alt_kernel = copy.deepcopy(psf_kernel)
-    alt_kernel_max = np.max(alt_kernel)
-    alt_kernel_hm = alt_kernel_max / 2
-    alt_kernel[alt_kernel < alt_kernel_hm] = 0
-    alt_kernel /= np.sum(alt_kernel) # renormalize
-
-    return get_morphology(image_array2d, psf_kernel, alt_kernel, weights=weights)
+#def get_galaxy_morphology(
+#    image_array2d: np.ndarray,
+#    psf_or_filter:np.ndarray|str,
+#    weights: np.ndarray | bool | None = True
+#):
+#    """
+#    Checks for extended sources (for instance galaxies) who might generate a PSF signature.
+#
+#    Parameters
+#    ----------
+#    image_array2d : np.ndarray
+#        2D array, residuals.
+#    psf_or_filter : np.ndarray or str
+#        Either a 2D array representing the PSF kernel or a string representing the filter name.
+#    weights : np.ndarray | bool | None, optional
+#        Passed to `get_snr`.
+#    """
+#    # 1. Get the PSF kernel
+#    psf_kernel = _get_kernel(psf_or_filter)
+#
+#    # 2. Set everything above the FWHM to 0
+#    import copy
+#    alt_kernel = copy.deepcopy(psf_kernel)
+#    alt_kernel_max = np.max(alt_kernel)
+#    alt_kernel_hm = alt_kernel_max / 2
+#    alt_kernel[alt_kernel > alt_kernel_hm] = 0
+#    alt_kernel /= np.sum(alt_kernel) # renormalize
+#
+#    return get_morphology(image_array2d, psf_kernel, alt_kernel, weights=weights)
 
 
     

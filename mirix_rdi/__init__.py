@@ -39,7 +39,7 @@ from .snr_utils import get_detlim_map, get_detlim_curve, flux2snr_factor
 from .snr_utils import get_gaussian_kernel, get_aperture_kernel
 from .snr_utils import get_small_sample_correction_map
 from .snr_utils import get_flux
-from .snr_utils import get_morphology, get_badpix_morphology, get_galaxy_morphology
+from .snr_utils import get_morphology, get_badpix_morphology
 
 # 10. Grid
 from .rgrid import RGrid, plot_image2d, plot_north_east
