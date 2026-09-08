@@ -321,6 +321,13 @@ def get_optimal_shift(image_array2d:np.ndarray, reference_array2d:np.ndarray, ma
     dy : float
         Optimal shift in y direction (pixels).
     """
+    # 1. Crop to max_shit*2 x max_shift*2
+    if max_shift is not None:
+        if image_array2d.shape[0] > max_shift * 2 and image_array2d.shape[1] > max_shift * 2:
+            crop_shape = max_shift * 2 - image_array2d.shape[0] % 2, max_shift * 2 - image_array2d.shape[1] % 2
+            image_array2d = crop_to(image_array2d, crop_shape)
+            reference_array2d = crop_to(reference_array2d, crop_shape)
+
     assert not np.any(np.isnan(reference_array2d)), "Reference image contains NaN values! Please fill them before alignment."
     from .bkgsub_utils import remove_background
     # replace images by background subtracted images

@@ -68,6 +68,9 @@ class JFits:
         for key in self.miri_coronagraph_centers.keys():
             self.miri_coronagraph_centers[key] = np.array(self.miri_coronagraph_centers[key]) - self.image_center
 
+        # find the target (before cropping and shifting moves it around)
+        to = self.target_offset # call the getter
+
     def __eq__(self, other) -> bool:
         """
         Checks if two JFits objects are equal. They are considered equal if they have the same filepath.
@@ -84,13 +87,9 @@ class JFits:
 
     def copy(self) -> 'JFits':
         """
-        Creates a shallow copy of the JFits object, with a deepcopy
-        of the HDUList.
+        Wrapper around deepcopy.
         """
-        new_obj = copy.copy(self) # shallow copy
-        new_obj.hdul = copy.deepcopy(self.hdul) # deep copy of the hdul
-        new_obj.miri_coronagraph_centers = copy.deepcopy(self.miri_coronagraph_centers) # avoid in place modification
-        return new_obj
+        return copy.deepcopy(self)
     
     def _get_data(self, ext:str) -> np.ndarray:
         """
@@ -122,12 +121,15 @@ class JFits:
         if not ext in self.hdul:
             return # extension not present, do nothing
         if not _ignore_shape:
-            assert new_data.shape == self.data.shape, f"New data shape {new_data.shape} does not match original data shape {self.data.shape}."
+            assert new_data.shape == self.data.shape, f"New data shape {new_data.shape} does not match original data shape {self.data.shape} for extension {ext}."
         
         self.hdul[ext].data = new_data
         
     def __str__(self) -> str:
         return f"JFits[{cstr(self.target):r}|{self.observation_number}|{self.observation_date}]"
+
+    def __repr__(self) -> str:
+        return f"<{str(self)} from {cstr(os.path.basename(self._filepath))}>"
 
 
     def apply(
@@ -532,19 +534,19 @@ class JFits:
         Returns the total number of dither positions. This returns 1 if no dithering.
         """
         return self.hdul[0].header.get('NUMDTHPT', 1)
-    
+
     @property
-    def dither_arcsec(self) -> np.ndarray:
+    def dither_offset(self) -> np.ndarray:
         """
-        Returns the dither position offsets in arcseconds (X, Y). Returns 0,0 if no dithering.
-        Returns the position in arcsec, relative to the center of the image.
+        Returns the dither position offset in arcseconds (x, y), 
+        relative to the expected position of the target in the image.
         """
         if not self.dither:
             return np.array((0.0, 0.0))
         return np.array((self.header["XOFFSET"], self.header["YOFFSET"]))
-    
+
     @property
-    def target_position(self) -> np.ndarray:
+    def _tpos_pix(self) -> np.ndarray:
         """
         Expected coordinates of the target in pixels (X, Y) in the image (so relative to
         bottom left corner). In pixels.
@@ -564,19 +566,39 @@ class JFits:
         """
         y_center, x_center = (np.array(self.shape[-2:]) - 1) / 2
         return np.array((x_center, y_center))
-    
+
     @property
     def target_offset(self) -> np.ndarray:
         """
-        Returns the offset of the target from the center of the image. In arcseconds.
-        To match the convention of the dither offsets.
+        Returns the offset of the target from the center of the image, in arcseconds.
+        This already includes any potential dithering. This value is updated whenever
+        the "shift" method is called.
+
         """
-        # 1. Get the target position in pixels
-        target_pos = self.target_position
-        # 2. Get the center of the image in pixels
-        center = self.image_center
-        # 3. Return the offset in arcseconds
-        return (target_pos - center) * self.pixel2arcsec
+        if hasattr(self, "_target_offset"):
+            return self._target_offset
+
+        # 1. Get the pixel position of the target in the initial image
+        target_pos_pix = self._tpos_pix
+
+        # 2. Get the image center
+        image_center_pix = (np.array(self.shape[-2:]) - 1) / 2
+
+        # 3. Compute the offset and convert to arcseconds
+        self._target_offset = (target_pos_pix - image_center_pix) * self.pixel2arcsec
+        return self._target_offset
+
+    @target_offset.setter
+    def target_offset(self, new_offset:np.ndarray) -> None:
+        """
+        Sets the offset of the target from the center of the image, in arcseconds.
+        This should already include any potential dithering. This value is updated whenever
+        the "shift" method is called.
+        """
+        assert isinstance(new_offset, np.ndarray), f"New offset must be a numpy array, got {type(new_offset)}"
+        assert new_offset.shape == (2,), f"New offset must be a 2D vector, got shape {new_offset.shape}"
+        self._target_offset = new_offset
+    
     
     @property
     def unit(self) -> str:
@@ -767,13 +789,27 @@ class JFits:
         """
         if self.unit.lower() =="jy/pixel":
             return # alreay in jy per pixel
-        assert "mjy" in self.unit.lower(), f"Data is not in 'MJy/sr', cannot convert to Jy/pixel. Current unit: {self.unit}"
+        assert "mjy/sr" in self.unit.lower(), f"Data is not in 'MJy/sr', cannot convert to Jy/pixel. Current unit: {self.unit}"
 
         from .conversion_utils import convert_Mjysr_to_jypxl
         _convert = lambda x: convert_Mjysr_to_jypxl(x, self.pixel2arcsec)
         self.apply(_convert, on_extensions=['SCI', 'ERR', 'VAR_POISSON', 'VAR_RNOISE', 'VAR_FLAT'])
         self.apply(_convert, on_extensions=['VAR_POISSON', 'VAR_RNOISE', 'VAR_FLAT']) # all are var -> need to apply a second time
         self.hdul[1].header['BUNIT'] = 'Jy/pixel'
+
+    def toMJysr(self) -> None:
+        """
+        Converts the data from Jy/pixel to MJy/sr, in place.
+        """
+        if self.unit.lower() == "mjy/sr":
+            return # alreay in mjy per sr
+        assert "jy/pixel" in self.unit.lower(), f"Data is not in 'Jy/pixel', cannot convert to MJy/sr. Current unit: {self.unit}"
+
+        from .conversion_utils import convert_Mjysr_to_jypxl
+        _convert = lambda x: x / convert_Mjysr_to_jypxl(1, self.pixel2arcsec) # we apply inverse transofrm, and everything is linear
+        self.apply(_convert, on_extensions=['SCI', 'ERR', 'VAR_POISSON', 'VAR_RNOISE', 'VAR_FLAT'])
+        self.apply(_convert, on_extensions=['VAR_POISSON', 'VAR_RNOISE', 'VAR_FLAT']) # all are var -> need to apply a second time
+        self.hdul[1].header['BUNIT'] = 'MJy/sr'
         
     def remove_negative(self):
         """
@@ -971,6 +1007,10 @@ class JFits:
         self.apply(
             lambda data: shift_image(data, dx=dx, dy=dy, no_subpix = no_subpix),
         )
+        # update target offset
+        if no_subpix:
+            dx, dy = int(np.round(dx)), int(np.round(dy))
+        self.target_offset = self.target_offset + np.array([dx, dy]) * self.pixel2arcsec
 
     def center(self, no_subpix:bool = True):
         """
@@ -1073,6 +1113,9 @@ class JFits:
             angle.
         """
         from scipy.ndimage import rotate
+
+        # update target position offset to account for rotation
+        self.target_offset = np.array(self.sep2radec(*self.target_offset))
 
         rotation_angle_deg = np.degrees(self.get_rotation()) if rotation_angle_deg is None else rotation_angle_deg
         return rotate(
@@ -1667,7 +1710,7 @@ class JFits:
             return True
         return oplanet.is_star_alias(self._target, name)
     
-    def stpsf(self, wfe:bool = False, _remove_coronagraphic_mask: bool = False) -> np.ndarray:
+    def stpsf(self, wfe:bool = False, _remove_coronagraphic_mask: bool = False, align_psf: bool = True) -> np.ndarray:
         """
         Returns a synthetic PSF for the observation, at the correct position.
     
@@ -1677,6 +1720,11 @@ class JFits:
             If True, returns a PSF generated from wavefront errors
             loaded at the date of the observation. If False, returns
             a PSF with default wavefront errors. Default is False.
+        _remove_coronagraphic_mask: bool
+            If True, removes the coronagraphic mask from the PSF. Default is False.
+            Useful for coronagraphic data.
+        align_psf: bool
+            If True, aligns the PSF to the data. Otherwise, returns a centered PSF.
         """
         assert self.ndim == 2, "PSF generation is only implemented for 2D images."
         from .psf_utils import get_psf, crop_to, get_psf_nrc
@@ -1712,14 +1760,15 @@ class JFits:
         shape = self.data.shape[-2:]
         psf = crop_to(psf, shape=shape)
         # align
-        if self.ndim == 2:
-            if not self.is_miri_coronagraphy and not self.is_nircam_coronagraphy:
-                from .fft_utils import align_image
-                psf = align_image(psf, self.data)
-            else:
-                from .fft_utils import get_optimal_shift, shift_image
-                dx, dy = get_optimal_shift(self.data, psf, auto_initialize=False)
-                psf = shift_image(psf, dx=dx, dy=dy)
+        if align_psf:
+            if self.ndim == 2:
+                if not self.is_miri_coronagraphy and not self.is_nircam_coronagraphy:
+                    from .fft_utils import align_image
+                    psf = align_image(psf, self.data)
+                else:
+                    from .fft_utils import get_optimal_shift, shift_image
+                    dx, dy = get_optimal_shift(self.data, psf, auto_initialize=False)
+                    psf = shift_image(psf, dx=dx, dy=dy)
         return psf
 
 
@@ -2380,4 +2429,156 @@ class JFits:
         RGrid.plot_north_east(self.wcs, color=color, relative_arrow_size=relative_arrow_size, relative_text_margin=relative_text_margin)
         
 
+    # ---------------------------- #
+    # !-- Data Reduction Steps --! #
+    # ---------------------------- #
+
+    def add_analysis(
+        self,
+        snr_map: np.ndarray = None,
+        snr_map_header: dict = {},
+        flux_map: np.ndarray = None,
+        flux_map_header: dict = {},
+        mass_map: np.ndarray = None,
+        mass_map_header: dict = {},
+        temp_map: np.ndarray = None,
+        temp_map_header: dict = {},
+        detlim_flux: np.ndarray = None,
+        detlim_flux_header: dict = {},
+        detlim_mass: np.ndarray = None,
+        detlim_mass_header: dict = {},
+        detlim_temp: np.ndarray = None,
+        detlim_temp_header: dict = {}
+    ):
     
+        """
+        Adds to the `JFits` object the results of the data
+        reduction steps, so that they can be saved and reused later.
+
+        The present `JFits` object should correspond to the residuals.
+
+        Parameters
+        ----------
+        snr_map : np.ndarray, optional
+            The SNR map of the residuals.
+        snr_map_header : dict, optional
+            Any header that you wish to include.
+        flux_map : np.ndarray, optional
+            The measured flux for each individual pixel. Should be 2D (the value map alone)
+            or 3D (value, sigma_plus, sigma_minus) with `sigma_minus` negative.
+        flux_map_header : dict, optional
+            Any header that you wish to include.
+        mass_map : np.ndarray, optional
+            The flux map converted to mass.
+        mass_map_header : dict, optional
+            Any header that you wish to include.
+        temp_map : np.ndarray, optional
+            The flux map converted to temperature.
+        temp_map_header : dict, optional
+            Any header that you wish to include.
+        detlim_flux : np.ndarray, optional
+            Upper bound on companion flux (at 5 sigmas).
+        detlim_flux_header : dict, optional
+            Any header that you wish to include.
+        detlim_mass : np.ndarray, optional
+            Upper bound on companion mass (at 5 sigmas).
+        detlim_mass_header : dict, optional
+            Any header that you wish to include.
+        detlim_temp : np.ndarray, optional
+            Upper bound on companion temperature (at 5 sigmas).
+        detlim_temp_header : dict, optional
+            Any header that you wish to include.
+
+        Notes
+        -----
+        Header dictionnaries should be provided
+        as `{key: value}` pairs, where `key` is a
+        string of 8 characters or less, and `value`
+        is a string, int, float, or bool.
+        """
+
+        # 1. Add everything (even if empty) to the HDU list
+        self.add_step("SNR_MAP", snr_map, snr_map_header)
+        self.add_step("FLUX_MAP", flux_map, flux_map_header)
+        self.add_step("MASS_MAP", mass_map, mass_map_header)
+        self.add_step("TEMP_MAP", temp_map, temp_map_header)
+        self.add_step("DETLIM_FLUX", detlim_flux, detlim_flux_header)
+        self.add_step("DETLIM_MASS", detlim_mass, detlim_mass_header)
+        self.add_step("DETLIM_TEMP", detlim_temp, detlim_temp_header)
+
+    def add_step(self, name:str, data:np.ndarray, header:dict = {}):
+        """
+        Adds a single data reduction step (or any data) to the HDU list.
+
+        Notes
+        -----
+        This function should onl be called at the very end, once all the preprocessing has been applied.
+        Otherwise, functions applied on multiple HDULs at once (like uncertainty propagation)
+        might fail.
+        """
+        if data is not None:
+            hdu = fits.ImageHDU(data=data, name=name)
+            for key, value in header.items():
+                hdu.header[key.upper()] = value
+            self.hdul.append(hdu)
+
+
+    def record_changes(
+        self,
+        name: str,
+        header: dict = {}
+    ):
+        """
+        Creates a context manager that records the initial data
+        of the `JFits` objects, and when exiting the context,
+        measures the difference between initial and final data.
+
+        Parameters
+        ----------
+        name : str
+            Name for the extension that will be created to store
+            the difference between initial and final data.
+            For instance, `"SUB_PSF"` or `"SUB_BKG"`.
+        header : dict, optional
+            Any header that you wish to include in the new extension.
+            Should be provided as `{key: value}` pairs, where `key` is a
+            string of 8 characters or less, and `value` is a string, int,
+            float, or bool.
+        
+        Notes
+        -----
+        If the extension already exists, the changes are accumulated
+        (i.e. added). Make sure that the shapes are valid.
+        """
+
+        class RCContext:
+            """
+            Context manager that records and change to the data.
+            """
+            def __init__(self, jfits: "JFits", name: str, header: dict):
+                self.jfits = jfits
+                self.initial_data = jfits.data.copy()
+                self.name = name
+                self.header = header
+
+            def __enter__(self):
+                pass
+
+            def __exit__(self, exc_type, exc_val, exc_tb):
+                # 1. Measure the difference between initial and final data
+                diff = self.jfits.data - self.initial_data
+
+                # 2. Add to the HDUL if it deosn't exist yet.
+                if self.name not in self.jfits.hdul:
+                    hdu = fits.ImageHDU(data=diff, name=self.name)
+                    for key, value in self.header.items():
+                        hdu.header[key.upper()] = value
+                    self.jfits.hdul.append(hdu)
+                else:
+                    # 3. If it already exists, add the difference to the existing data
+                    # and update the header with the new values.
+                    self.jfits.hdul[self.name].data += diff
+                    for key, value in self.header.items():
+                        self.jfits.hdul[self.name].header[key.upper()] = value
+
+        return RCContext(self, name, header)
