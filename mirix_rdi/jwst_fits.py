@@ -2582,3 +2582,5 @@ class JFits:
                         self.jfits.hdul[self.name].header[key.upper()] = value
 
         return RCContext(self, name, header)
+
+
