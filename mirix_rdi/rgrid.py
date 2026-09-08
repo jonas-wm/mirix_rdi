@@ -541,6 +541,8 @@ class RGrid:
         if image.ndim > 2:
             # squeeze extra dimensions, if any
             image = np.squeeze(image)
+        # whenever np.inf replace by np.nan
+        image = np.where(np.isinf(image), np.nan, image)
 
         # 1. Handle parameters
         assert isinstance(image, np.ndarray), "Image must be a numpy array"
