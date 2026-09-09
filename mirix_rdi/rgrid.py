@@ -428,22 +428,40 @@ class RGrid:
         """
         mask = self.ones().astype(bool)
         if r_min is not None:
-            mask = mask & (self.rr > r_min)
+            mask = mask & (self.rr >= r_min)
         if r_max is not None:
-            mask = mask & (self.rr <= r_max)
+            mask = mask & (self.rr < r_max)
         if t_min is not None:
-            mask = mask & (self.tt > t_min)
+            mask = mask & (self.tt >= t_min)
         if t_max is not None:
-            mask = mask & (self.tt <= t_max)
+            mask = mask & (self.tt < t_max)
         if x_min is not None:
-            mask = mask & (self.xx > x_min)
+            mask = mask & (self.xx >= x_min)
         if x_max is not None:
-            mask = mask & (self.xx <= x_max)
+            mask = mask & (self.xx < x_max)
         if y_min is not None:
-            mask = mask & (self.yy > y_min)
+            mask = mask & (self.yy >= y_min)
         if y_max is not None:
-            mask = mask & (self.yy <= y_max)
+            mask = mask & (self.yy < y_max)
         return mask
+
+    def mask_list(
+        self,
+        radial_bins:list[float] = [0, np.inf]
+    ) -> list[np.ndarray]:
+        """
+        Parameters
+        ----------
+        radial_bins : list[float], optional
+            List of radial bin edges, by default [0, np.inf].
+        
+        Returns 
+        -------
+        list[np.ndarray]
+            List of boolean masks corresponding to the radial bins.
+        """
+        return [self.mask(r_min=r_min, r_max=r_max) for r_min, r_max in zip(radial_bins[:-1], radial_bins[1:])]
+        
 
     def indices(self, x, y) -> tuple[int, int]:
         """

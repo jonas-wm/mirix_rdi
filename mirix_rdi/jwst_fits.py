@@ -21,7 +21,7 @@ warnings.simplefilter("ignore", FITSFixedWarning)
 
 import oplanet
 
-from .rdi_utils import apply_brdi, apply_mrdi, apply_wrdi
+from .rdi_utils import apply_brdi, apply_mrdi, apply_wrdi, apply_pca
 
 
 class JFits:
@@ -1665,16 +1665,59 @@ class JFits:
         residuals -= metadata["intercept"]
         return residuals
 
-    #@staticmethod
-    #def apply_pca(
-    #    image_jfits:"JFits",
-    #    reference_jfits:list["JFits"],
-    #    mask: np.ndarray = None,
-    #    n_components: int = 1,
-    #) -> "JFits":
-    #    pass
+    @staticmethod
+    def apply_pca(
+        image_jfits:"JFits",
+        reference_jfits:list["JFits"],
+        pca_masks:list[np.ndarray] = None,
+        sharpness:float = 0,
+        n_components:int = None,
+        normalize:bool = False,
+        subtract_mean:bool = True
+    ):
+        """
+        Applies PCA-based RDI to a science image given a list of reference images.
+        
+        Parameters
+        ----------
+        image_jfits : "JFits"
+            The science image to process.
+        reference_jfits : list["JFits"]
+            List of reference images to use for RDI.
+        pca_masks : list[np.ndarray]
+            One PCA subtraction will be performed per mask in this list. The masks should not intersect and their union should cover the full image.
+        sharpness : float, optional
+            An opimal k is found by the algorithm. If sharpness is 0, the optimal k will be used. Else, K = optimal_k * (1-sharpness) + len(S) * sharpness where S is the singular values array.
+        n_components : int, optional
+            If provided, this number of components will be used for all masks, overriding the optimal k found by the algorithm.
+        normalize : bool, optional
+            If True, the reference images will be normalized to the same flux. This is useful if your references contain several
+            stars of different brightness. Otherwise, do not, this would remove a potentially important degree of freedom in the PCA.
+        subtract_mean : bool, optional
+            If True, the mean of the reference images will be subtracted before performing PCA.
+            This helps avoiding the first PCA components from being dominated by the mean of the references.
 
-    
+        Notes
+        -----
+        Uncertainty propagation thourgh the SVD is too complicated
+        and not supported. Hence, we will use the uncertainty propagation
+        from `apply_mrdi` instead.
+        """
+        out_mrdi = JFits.apply_mrdi(image_jfits, reference_jfits)
+        residual_image = apply_pca(
+            image_jfits.data,
+            [r.data for r in reference_jfits],
+            pca_masks=pca_masks,
+            sharpness=sharpness,
+            n_components=n_components,
+            normalize=normalize,
+            subtract_mean=subtract_mean
+        )
+        out_mrdi._set_data("SCI", residual_image)
+        return out_mrdi
+
+
+        
 
     @staticmethod
     def rot90(jfits: "JFits", k: int = 1) -> "JFits":
@@ -2051,10 +2094,15 @@ class JFits:
     # !-- IO --! #
     # ---------- #
 
-    def nice_filename(self) -> str:
+    def nice_filename(self, suffix:str = None) -> str:
         """
         Returns a nice filename for the fits file, so that it becomes more
         readable and easier to query.
+
+        Parameters
+        ----------
+        suffix : str, optional
+            A suffix to add to the filename. If None, uses the type of the file (e.g., "uncal", "rate", "cal", etc.). Default is None.
         """
         # 1. Build the output filename
         # build output filename
@@ -2066,7 +2114,7 @@ class JFits:
         pid = f"pid-{self.pid}"
         dither = f"dither-{str(self.dither_i) if self.dither else 'none'}"
         unique_id = f"uid-{self.unique_observation_id}"
-        suffix = f"{self.type}.fits"
+        suffix = f"{self.type}.fits" if suffix is None else suffix.replace(".fits", "") + ".fits"
         filename = "_".join([
             f"jwst-{self.detector.lower()}",
             pid,
@@ -2432,79 +2480,6 @@ class JFits:
     # ---------------------------- #
     # !-- Data Reduction Steps --! #
     # ---------------------------- #
-
-    def add_analysis(
-        self,
-        snr_map: np.ndarray = None,
-        snr_map_header: dict = {},
-        flux_map: np.ndarray = None,
-        flux_map_header: dict = {},
-        mass_map: np.ndarray = None,
-        mass_map_header: dict = {},
-        temp_map: np.ndarray = None,
-        temp_map_header: dict = {},
-        detlim_flux: np.ndarray = None,
-        detlim_flux_header: dict = {},
-        detlim_mass: np.ndarray = None,
-        detlim_mass_header: dict = {},
-        detlim_temp: np.ndarray = None,
-        detlim_temp_header: dict = {}
-    ):
-    
-        """
-        Adds to the `JFits` object the results of the data
-        reduction steps, so that they can be saved and reused later.
-
-        The present `JFits` object should correspond to the residuals.
-
-        Parameters
-        ----------
-        snr_map : np.ndarray, optional
-            The SNR map of the residuals.
-        snr_map_header : dict, optional
-            Any header that you wish to include.
-        flux_map : np.ndarray, optional
-            The measured flux for each individual pixel. Should be 2D (the value map alone)
-            or 3D (value, sigma_plus, sigma_minus) with `sigma_minus` negative.
-        flux_map_header : dict, optional
-            Any header that you wish to include.
-        mass_map : np.ndarray, optional
-            The flux map converted to mass.
-        mass_map_header : dict, optional
-            Any header that you wish to include.
-        temp_map : np.ndarray, optional
-            The flux map converted to temperature.
-        temp_map_header : dict, optional
-            Any header that you wish to include.
-        detlim_flux : np.ndarray, optional
-            Upper bound on companion flux (at 5 sigmas).
-        detlim_flux_header : dict, optional
-            Any header that you wish to include.
-        detlim_mass : np.ndarray, optional
-            Upper bound on companion mass (at 5 sigmas).
-        detlim_mass_header : dict, optional
-            Any header that you wish to include.
-        detlim_temp : np.ndarray, optional
-            Upper bound on companion temperature (at 5 sigmas).
-        detlim_temp_header : dict, optional
-            Any header that you wish to include.
-
-        Notes
-        -----
-        Header dictionnaries should be provided
-        as `{key: value}` pairs, where `key` is a
-        string of 8 characters or less, and `value`
-        is a string, int, float, or bool.
-        """
-
-        # 1. Add everything (even if empty) to the HDU list
-        self.add_step("SNR_MAP", snr_map, snr_map_header)
-        self.add_step("FLUX_MAP", flux_map, flux_map_header)
-        self.add_step("MASS_MAP", mass_map, mass_map_header)
-        self.add_step("TEMP_MAP", temp_map, temp_map_header)
-        self.add_step("DETLIM_FLUX", detlim_flux, detlim_flux_header)
-        self.add_step("DETLIM_MASS", detlim_mass, detlim_mass_header)
-        self.add_step("DETLIM_TEMP", detlim_temp, detlim_temp_header)
 
     def add_step(self, name:str, data:np.ndarray, header:dict = {}):
         """
