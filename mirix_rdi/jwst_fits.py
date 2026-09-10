@@ -2812,8 +2812,8 @@ class JFits:
         rot_angle_rad = self.get_rotation() if not north_up else 0.0
 
         plt.figure(figsize=(20, 10))
+        plt.suptitle(f"Residuals for {self.target} (pid: {self.pid}, obs: {self.observation_number}, filter: {self.filter})")
         plt.subplot(2, 4, 1)
-        plt.title("Residuals")
         plot_image2d(
             self.align2north(self.data) if north_up else self.data,
             symmetric_colorbar=True,
@@ -2882,11 +2882,11 @@ class JFits:
         plt.title("SNR map")
         plot_image2d(
             snr_map_corr,
-            symmetric_colorbar=True,
             circle_inner = circle_inner,
             colorbar_shrink=0.7,
             circle_outer = circle_outer,
             vmax=10,
+            vmin=-5,
             colormap="snr[5, 0.75]",
             colorbar_label="SNR",
             distance_pc=distance_pc,
@@ -2947,7 +2947,14 @@ class JFits:
 
         if save_to is not None:
             if os.path.isdir(save_to):
-                filename = self.nice_filename("residuals.fits").replace(".fits", ".png")
+                if circle_outer is None:
+                    circle_outer = 0.0
+                if circle_inner is None:
+                    circle_inner = 0.0
+                if fqpm_width is None:
+                    fqpm_width = 0.0
+
+                filename = self.nice_filename("residuals.fits").replace(".fits", f"plot-{circle_outer*10:.0f}-{circle_inner*10:.0f}-{fqpm_width*10:.0f}.png")
                 save_to = os.path.join(save_to, filename)
             plt.savefig(save_to, dpi=300)
             Message(f"Analysis plot saved to: {cstr(save_to):g}", "#")
