@@ -748,7 +748,7 @@ class RGrid:
 
     @staticmethod
     def plot_north_east(
-        wcs: WCS,
+        wcs: WCS | float = 0,
         color="black",
         relative_arrow_size:float = 0.1,
         relative_text_margin:float = 0.15
@@ -760,35 +760,43 @@ class RGrid:
         ----------
         wcs : WCS
             WCS object corresponding to the image. Create using `WCS(hdul[1].header)`.
+            If float, assumes it to be an angle in radians, with 0 rad meaning north is up.
         color : str, optional
             Color of the arrows and text, by default "black".
         relative_arrow_size : float, optional
             Size of the arrows relative to the minimum axis size, by default 0.1.
         relative_text_margin : float, optional
             Margin from the tip of the arrows to place the text, by default 0.15.
-
         """
         ax = plt.gca()
 
-        # Choose a reference pixel near where you draw the arrows
-        x0, y0 = 50, 50  # arbitrary, just avoid edges
+        if isinstance(wcs, WCS):
+            # Choose a reference pixel near where you draw the arrows
+            x0, y0 = 50, 50  # arbitrary, just avoid edges
 
-        # Convert to sky coordinates
-        sky0 = SkyCoord.from_pixel(x0, y0, wcs)
+            # Convert to sky coordinates
+            sky0 = SkyCoord.from_pixel(x0, y0, wcs)
 
-        # Small offset on the sky
-        delta = 1 * u.arcsec
+            # Small offset on the sky
+            delta = 1 * u.arcsec
 
-        sky_north = sky0.directional_offset_by(0 * u.deg, delta)
-        sky_east  = sky0.directional_offset_by(90 * u.deg, delta)
+            sky_north = sky0.directional_offset_by(0 * u.deg, delta)
+            sky_east  = sky0.directional_offset_by(90 * u.deg, delta)
 
-        # Back to pixel coordinates
-        xN, yN = sky_north.to_pixel(wcs)
-        xE, yE = sky_east.to_pixel(wcs)
+            # Back to pixel coordinates
+            xN, yN = sky_north.to_pixel(wcs)
+            xE, yE = sky_east.to_pixel(wcs)
 
-        # Direction vectors in pixel space
-        north_vec = np.array([xN - x0, yN - y0])
-        east_vec  = np.array([xE - x0, yE - y0])
+            # Direction vectors in pixel space
+            north_vec = np.array([xN - x0, yN - y0])
+            east_vec  = np.array([xE - x0, yE - y0])
+
+        elif wcs is None:
+            wcs = 0
+        else:
+            # assume its an angle in radians
+            north_vec = np.array([-np.sin(wcs), np.cos(wcs)])
+            east_vec  = - np.array([np.cos(wcs), np.sin(wcs)]) # since east is actually left and not right
 
         # Normalize and scale
         min_axis = min(np.diff(ax.get_xlim()), np.diff(ax.get_ylim()))[0]
@@ -796,6 +804,7 @@ class RGrid:
 
         north_vec = north_vec / np.linalg.norm(north_vec) * L
         east_vec  = east_vec  / np.linalg.norm(east_vec)  * L
+
 
         # Origin (top-left-ish)
         x_min, x_max = ax.get_xlim()
@@ -1108,14 +1117,22 @@ def plot_image2d(
 
 
 
-def plot_north_east(wcs: WCS):
+
+def plot_north_east(wcs: WCS = 0, color="black", relative_arrow_size:float = 0.1, relative_text_margin:float = 0.15):
     """
     Assumes a plot created with `plot_image2d` and adds north/east arrows to it.
 
     Parameters
     ----------
     wcs : WCS
-        WCS object corresponding to the image. Create using `WCS(hdul[1].header)`
+        WCS object corresponding to the image. Create using `WCS(hdul[1].header)`.
+        If float, assumes it to be an angle in radians, with 0 rad meaning north is up.
+    color : str, optional
+        Color of the arrows and text, by default "black".
+    relative_arrow_size : float, optional
+        Size of the arrows relative to the minimum axis size, by default 0.1.
+    relative_text_margin : float, optional
+        Margin from the tip of the arrows to place the text, by default 0.15.
     """
-    RGrid.plot_north_east(wcs)
+    RGrid.plot_north_east(wcs, color=color, relative_arrow_size=relative_arrow_size, relative_text_margin=relative_text_margin)
     

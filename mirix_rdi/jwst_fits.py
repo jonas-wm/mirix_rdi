@@ -12,6 +12,7 @@ from typing import Literal
 from .rgrid import RGrid
 from pathlib import Path
 import io
+from oplanet import *
 
 
 from astropy.wcs import FITSFixedWarning
@@ -505,6 +506,13 @@ class JFits:
         Returns the filter name used in the observation.
         """
         return self.hdul[0].header['FILTER'].strip()
+
+    @property
+    def filter_id(self) -> str:
+        """
+        Returns the full filter ID (for instance "JWST/MIRI.F1140C").
+        """
+        return f"JWST/{self.instrument_configuration['instrument']}.{self.filter}"
     
     @property
     def readout_pattern(self) -> str:
@@ -2491,6 +2499,9 @@ class JFits:
         Otherwise, functions applied on multiple HDULs at once (like uncertainty propagation)
         might fail.
         """
+        if name in self.hdul:
+            # remove the existing extension if it already exists
+            del self.hdul[name] 
         if data is not None:
             hdu = fits.ImageHDU(data=data, name=name)
             for key, value in header.items():
@@ -2558,4 +2569,389 @@ class JFits:
 
         return RCContext(self, name, header)
 
+    
+    def analyse(
+        self,
+        # 1. Detlim stuff
+        correct_snr: bool = True,
+        detlim_nsigmas: float = 5.0,
+        npix_per_element: int = 1,
+        attenuation_map: np.ndarray = None,
+        # 2. Inversion stuff
+        align2north: bool = True,
+        distance_pc = None,
+        inv_model: str = "hades",
+        age_myr: float = None,
+        metallicity: float = 0,
+        save_to: str = None
+    ):
+        """
+        At the end of the data reduction, once residuals
+        have been computed, following steps are typically
+        always the same (measure SNR, measure fluxes,
+        invert to masses and temperatures, make plots,
+        add results to the HDU list, etc.).
 
+        This function takes care of all of that, and modifies
+        the `JFits` object in place.
+
+        Parameters
+        ----------
+        correct_snr : bool, optional
+            Whether to correct the SNR to make sure that it is gaussian. Defaults to True.
+        detlim_nsigmas : float, optional
+            The number of sigmas to use for the detection limit. Defaults to 5.0.
+        npix_per_element : int, optional
+            The number of pixels per resolution element. Defaults to 1. Use more if within an
+            aperture the effective number of pixels is different (for instance 2 if the image is symmetric).
+        align2north : bool, optional
+            Whether to align the resulting images to North when plotting and saving them. Defaults to True.
+            Only the new extensions (SNR, FLUX, DETLIM...) will be aligned, the original data will not be modified.
+        distance_pc : float, optional
+            The distance to the object in parsecs. Defaults to None (retrieved automatically).
+        inv_model : str, optional
+            The inversion model to use. Defaults to "hades".
+        age_myr : float, optional
+            The age of the object in million years. Defaults to None (retrieved automatically from the Exoplanet Archive, prompted
+            if not found).
+        metallicity : float, optional
+            The metallicity of the object (in solar dex). Defaults to 0 (solar metallicity).
+        save_to : str, optional
+            If provided, saves the resulting `JFits` object to the given path.
+            If the path is a folder, the filename is automatically chosen.
+
+        Notes
+        -----
+        Should anly be used on final residuals!
+
+        In order to vizualize the results, you can use the `plot()` method of the `JFits` object.
+        """
+        jf_residuals = self
+        jf_residuals.toJy()
+
+        from .snr_utils import get_snr, get_snr_correction
+        from .snr_utils import get_flux, get_detlim_map, get_small_sample_correction_map
+        from .fft_utils import shift_image
+
+        # 0. Parse inputs
+        if attenuation_map is None:
+            attenuation_map = np.ones(jf_residuals.data.shape[-2:])
+        assert attenuation_map.shape == jf_residuals.data.shape[-2:], f"Attenuation map must have the same shape as the data. Got {attenuation_map.shape} and {jf_residuals.data.shape[-2:]}."
+
+        if distance_pc is None:
+            try:
+                distance_pc = get_distance_pc(jf_residuals.target)
+            except Exception as e:
+                Message(f"Unable to retrieve the distance for {jf_residuals.target}: {e}", "!")
+                distance_pc = Message("Please provide the distance [pc]:").input(parser=float)
+            
+        if age_myr is None:
+            try:
+                star = NSystem(jf_residuals.target).star
+                age_myr, *_ = star.age_myr
+                assert age_myr is not None, f"Age not available in the Exoplanet Archive."
+            except Exception as e:
+                Message(f"Unable to retrieve the age for {jf_residuals.target}: {e}", "!")
+                age_myr = Message("Please provide the age [Myr]:").input(parser=float)
+
+        Message("Inversion parameters:").list({
+            "Distance [pc]": distance_pc,
+            "Age [Myr]": age_myr,
+            "Metallicity [dex]": metallicity,
+            "Inversion model": inv_model
+        })
+
+        # 1. Compute SNR
+        with Task("Computing SNR..."):
+            snr_map = get_snr(jf_residuals.data, jf_residuals.filter)
+            if correct_snr:
+                scale, offset = get_snr_correction(snr_map)
+                snr_map_corr = (snr_map + offset) / scale
+            else:
+                snr_map_corr = snr_map
+                scale = 1.0
+                offset = 0.0
+
+        # 2. Compute flux
+        with Task("Measuring fluxes..."):
+            flux_map, *_ = get_flux(
+                jf_residuals.data, jf_residuals.filter,
+                snr_map = snr_map_corr,
+                scale = scale
+            )
+
+        # 3. Get 5 sigma detection limits
+        with Task("Computing detection limits..."):
+            detlim_map = get_detlim_map(
+                jf_residuals.data,
+                jf_residuals.filter,
+                snr_map = snr_map_corr,
+                scale = scale,
+                n_sigmas = detlim_nsigmas
+            )
+
+            # 4. Include small sample statistics
+            sss_map = get_small_sample_correction_map(
+                jf_residuals.data, N_sigmas=detlim_nsigmas, npix_per_element=npix_per_element
+            )
+            detlim_map *= sss_map
+
+            # 5. Rescale by misalignement attenuation
+            psf = jf_residuals.stpsf(wfe=False, _remove_coronagraphic_mask=True, align_psf=False)
+            missalignment_attenuation = np.sum(psf*psf) / np.sum(psf * shift_image(psf, 0.5, 0.5))
+            detlim_map *= missalignment_attenuation
+
+            # 5. Rescale based on attenuation map
+            flux_map_corrected = flux_map / attenuation_map
+            detlim_map_corrected = detlim_map / attenuation_map
+
+        with Task("Inverting with evolutionnary grid..."):
+            # 6. Invert to masses and temperatures
+            einv_mass = EInversion(
+                model=inv_model,
+                scheme=f"{jf_residuals.filter_id},a,z->m"
+            )
+            einv_temp = EInversion(
+                model=inv_model,
+                scheme=f"{jf_residuals.filter_id},a,z->t"
+            )
+
+            mass_map, mass_map_upper, mass_map_lower = einv_mass(flux_map_corrected, age_myr, metallicity, distance_pc=distance_pc)
+            mass_map, mass_map_upper, mass_map_lower = einv_mass.sort(mass_map, mass_map_upper, mass_map_lower, flux_map_corrected)
+
+            detlim_mass_map, detlim_mass_map_upper, detlim_mass_map_lower = einv_mass(detlim_map_corrected, age_myr, metallicity, distance_pc=distance_pc)
+            detlim_mass_map, detlim_mass_map_upper, detlim_mass_map_lower = einv_mass.sort(detlim_mass_map, detlim_mass_map_upper, detlim_mass_map_lower, detlim_map_corrected)
+
+            temp_map, temp_map_upper, temp_map_lower = einv_temp(flux_map_corrected, age_myr, metallicity, distance_pc=distance_pc)
+            temp_map, temp_map_upper, temp_map_lower = einv_temp.sort(temp_map, temp_map_upper, temp_map_lower, flux_map_corrected)
+            detlim_temp_map, detlim_temp_map_upper, detlim_temp_map_lower = einv_temp(detlim_map_corrected, age_myr, metallicity, distance_pc=distance_pc)
+            detlim_temp_map, detlim_temp_map_upper, detlim_temp_map_lower = einv_temp.sort(detlim_temp_map, detlim_temp_map_upper, detlim_temp_map_lower, detlim_map_corrected)
+
+        with Task("Saving results..."):
+            # a. SNR
+            jf_residuals.add_step(
+                "SNR", snr_map_corr, header={"SCALE": scale, "OFFSET": offset}
+            )
+            # b. Fluxes
+            jf_residuals.add_step(
+                "FLUX_JY", flux_map_corrected, header={"BUNIT": "Jy"}
+            )
+            jf_residuals.add_step(
+                "LIM_JY", detlim_map_corrected, header={"BUNIT": "Jy", "NSIGMAS": detlim_nsigmas}
+            )
+            # c. Masses
+            jf_residuals.add_step(
+                "MASS_MJ", mass_map, header={"BUNIT": "MJup", "AGE_MYR": age_myr, "DIST_PC": distance_pc, "MET_DEX": metallicity, "MODEL": inv_model}
+            )
+            jf_residuals.add_step(
+                "LIM_MJUP", detlim_mass_map, header={"BUNIT": "MJup", "AGE_MYR": age_myr, "DIST_PC": distance_pc, "MET_DEX": metallicity, "MODEL": inv_model, "NSIGMAS": detlim_nsigmas}
+            )
+            jf_residuals.add_step(
+                "TEMP_K", temp_map, header={"BUNIT": "K", "AGE_MYR": age_myr, "DIST_PC": distance_pc, "MET_DEX": metallicity, "MODEL": inv_model}
+            )
+            jf_residuals.add_step(
+                "LIM_K", detlim_temp_map, header={"BUNIT": "K", "AGE_MYR": age_myr, "DIST_PC": distance_pc, "MET_DEX": metallicity, "MODEL": inv_model, "NSIGMAS": detlim_nsigmas}
+            )
+            jf_residuals.add_step(
+                "ATT_MAP", attenuation_map
+            )
+            jf_residuals.add_step(
+                "SSS_MAP", sss_map, header={"NEL_PIX": npix_per_element, "NSIGMAS": detlim_nsigmas}
+            )
+
+        for ext in ["SNR", "FLUX_JY", "LIM_JY", "MASS_MJ", "LIM_MJUP", "TEMP_K", "LIM_K"]:
+            jf_residuals.hdul[ext].header["NORTH_UP"] = align2north
+            if align2north:
+                jf_residuals._set_data(ext, jf_residuals.align2north(jf_residuals.hdul[ext].data))
+
+        if save_to is not None:
+            if os.path.isdir(save_to):
+                filename = self.nice_filename("residuals.fits")
+                save_to = os.path.join(save_to, filename)
+            jf_residuals.save(save_to)
+            Message(f"Analysis saved to: {cstr(save_to):g}", "#")
+
+
+    def plot_analysis(
+        self,
+        circle_inner:float = None,
+        circle_outer:float = None,
+        fqpm_width:float = None,
+        save_to:str = None
+    ):
+        """
+        Parameters
+        ----------
+        circle_inner, circle_outer, fqpm_width : float, optional
+            Parameters to pass to `plot_image2d()`. Defaults to None.
+        save_to : str, optional
+            If provided, saves the resulting figure to the given path.
+
+        Notes
+        -----
+        Should only be used on final residuals!
+
+        The function `jf.analyse(...)` must have been called first.
+
+        All plots are correctly oriented to North, except for the residuals.
+        """
+        import matplotlib.pyplot as plt
+        from .rgrid import plot_image2d
+        from .snr_utils import nanmedstd
+
+        # 1. Ge tnecessary data from the HDU list
+        flux_map = self.hdul["FLUX_JY"].data
+        mass_map = self.hdul["MASS_MJ"].data
+        temp_map = self.hdul["TEMP_K"].data
+        snr_map_corr = self.hdul["SNR"].data
+        detlim_map = self.hdul["LIM_JY"].data
+        detlim_mass_map = self.hdul["LIM_MJUP"].data
+        detlim_temp_map = self.hdul["LIM_K"].data
+        distance_pc = self.hdul["MASS_MJ"].header["DIST_PC"]
+        north_up = self.hdul["SNR"].header["NORTH_UP"]
+        rot_angle_rad = self.get_rotation() if not north_up else 0.0
+
+        plt.figure(figsize=(20, 10))
+        plt.subplot(2, 4, 1)
+        plt.title("Residuals")
+        plot_image2d(
+            self.align2north(self.data) if north_up else self.data,
+            symmetric_colorbar=True,
+            circle_inner = circle_inner,
+            colorbar_shrink=0.7,
+            circle_outer = circle_outer,
+            colorbar_label="Flux [Jy/pixel]",
+            vmax = 3 * nanmedstd(self.data),
+            fqpm_width = fqpm_width
+        )
+        gstar = GStar(self.target)
+        gstar.plot(
+            self.observation_date, rot_angle_rad, radius_arcsec=10, color="red"
+        )
+        RGrid.plot_north_east(
+            rot_angle_rad
+        )
+        rot_angle_deg = np.degrees(rot_angle_rad)
+ 
+        plt.subplot(2, 4, 2)
+        plt.title("Flux map")
+        plot_image2d(
+            flux_map,
+            symmetric_colorbar=False,
+            circle_inner = circle_inner,
+            colorbar_shrink=0.7,
+            circle_outer = circle_outer,
+            colormap="plasma",
+            colorbar_label="Flux [Jy]",
+            fqpm_angle = rot_angle_deg - 4.835,
+            fqpm_width = fqpm_width,
+            qmax=1
+        )
+        plt.subplot(2, 4, 3)
+        plt.title("Mass map")
+        plot_image2d(
+            mass_map,
+            symmetric_colorbar=False,
+            circle_inner = circle_inner,
+            colorbar_shrink=0.7,
+            circle_outer = circle_outer,
+            colormap="inferno",
+            colorbar_label=r"Mass [$M_{Jup}$]",
+            qmax=1,
+            fqpm_angle = rot_angle_deg - 4.835,
+            fqpm_width=fqpm_width
+        )
+        plt.subplot(2, 4, 4)
+        plt.title("Temperature map")
+        plot_image2d(
+            temp_map,
+            symmetric_colorbar=False,
+            circle_inner = circle_inner,
+            colorbar_shrink=0.7,
+            circle_outer = circle_outer,
+            colormap="magma",
+            colorbar_label=r"Temperature [K]",
+            fqpm_angle = rot_angle_deg - 4.835,
+            qmax=1,
+            fqpm_width=fqpm_width
+        )
+
+        circle_inner = circle_inner * distance_pc if circle_inner is not None else None
+        circle_outer = circle_outer * distance_pc if circle_outer is not None else None
+        plt.subplot(2, 4, 5)
+        plt.title("SNR map")
+        plot_image2d(
+            snr_map_corr,
+            symmetric_colorbar=True,
+            circle_inner = circle_inner,
+            colorbar_shrink=0.7,
+            circle_outer = circle_outer,
+            vmax=10,
+            colormap="snr[5, 0.75]",
+            colorbar_label="SNR",
+            distance_pc=distance_pc,
+            fqpm_angle = rot_angle_deg - 4.835,
+            fqpm_width=fqpm_width
+        )
+        plt.subplot(2, 4, 6)
+        plt.title("Detection limit map")
+        
+        plot_image2d(
+            detlim_map,
+            symmetric_colorbar=False,
+            circle_inner = circle_inner,
+            circle_outer = circle_outer,
+            colormap="plasma",
+            colorbar_label=r"5 $\sigma$ detection limit [Jy]",
+            colorbar_shrink=0.7,
+            log_scale=True,
+            qmax=1,
+            distance_pc=distance_pc,
+            fqpm_angle = rot_angle_deg - 4.835,
+            fqpm_width=fqpm_width
+        )
+        plt.subplot(2, 4, 7)
+        plt.title("Detection limit mass map")
+        plot_image2d(
+            detlim_mass_map,
+            symmetric_colorbar=False,
+            circle_inner = circle_inner,
+            circle_outer = circle_outer,
+            colormap="inferno",
+            colorbar_label=r"5 $\sigma$ detection limit [M$_{Jup}$]",
+            colorbar_shrink=0.7,
+            log_scale=False,
+            qmax=1,
+            distance_pc=distance_pc,
+            fqpm_angle = rot_angle_deg - 4.835,
+            fqpm_width=fqpm_width
+        )
+        plt.subplot(2, 4, 8)
+        plt.title("Detection limit temperature map")
+        plot_image2d(
+            detlim_temp_map,    
+            symmetric_colorbar=False,
+            circle_inner = circle_inner,
+            circle_outer = circle_outer,
+            colormap="magma",
+            colorbar_label=r"5 $\sigma$ detection limit [K]",
+            colorbar_shrink=0.7,
+            log_scale=False,
+            qmax=1,
+            distance_pc=distance_pc,
+            fqpm_angle = rot_angle_deg - 4.835,
+            fqpm_width=fqpm_width
+        )
+
+        plt.tight_layout()
+
+        if save_to is not None:
+            if os.path.isdir(save_to):
+                filename = self.nice_filename("residuals.fits").replace(".fits", ".png")
+                save_to = os.path.join(save_to, filename)
+            plt.savefig(save_to, dpi=300)
+            Message(f"Analysis plot saved to: {cstr(save_to):g}", "#")
+
+
+        plt.show()
+            
