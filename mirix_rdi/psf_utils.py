@@ -46,6 +46,8 @@ def get_psf(
     remove_coronographic_mask : bool, optional
         If True, remove the coronographic mask from the PSF (only for coronographic filters). Default is False. Put True to compute the PSF attenuation by the coronographic mask, by comparing with and without.
         Also usefull if one wants to convolve signal with a PSF.
+    date : str, optional
+        Date of the OPD to use for the PSF generation. If None, the default OPD will be used. The date should be in the format "YYYY-MM-DD".
     nlambda : int, optional
         Number of wavelength samples to use in the PSF generation. Default is 1 (monochromatic).
     oversample : int, optional

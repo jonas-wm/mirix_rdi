@@ -1823,6 +1823,37 @@ class JFits:
         return psf
 
 
+    def kernel(self) -> np.ndarray:
+        """
+        Returns a PSF kernel of uneven shape to use for convolution.
+        """
+        if hasattr(self, "_cached_kernel"):
+            return self._cached_kernel
+
+        if self.ismiri:
+            from .psf_utils import get_psf
+            self._cached_kernel = get_psf(
+                self.filter,
+                oversample=4 if self.is_miri_coronagraphy else 1, # for coronagraphy, we need a higher oversampling to get the center right
+                downsample_factor=4 if self.is_miri_coronagraphy else 1,
+                _remove_coronagraphic_mask=True,
+                fov_pixels=183
+            )
+        else:
+            from .psf_utils import get_psf_nrc
+            self._cached_kernel = get_psf_nrc(
+                self.filter,
+                self.detector,
+                self.instrument_configuration["coronagraphic_mask"].upper(),
+                self.instrument_configuration["pupil"].upper(),
+                oversample=4 if self.is_nircam_coronagraphy else 1,
+                downsample_factor=4 if self.is_nircam_coronagraphy else 1,
+                _remove_coronagraphic_mask=True,
+                fov_pixels=253
+            )
+        return self._cached_kernel
+
+
     # ----------------------- #
     # !-- Context Manager --! #
     # ----------------------- #
@@ -2663,13 +2694,14 @@ class JFits:
             "Metallicity [dex]": metallicity,
             "Inversion model": inv_model
         })
+        kernel = self.kernel()
 
         # 1. Compute SNR
         with Task("Computing SNR..."):
-            snr_map = get_snr(jf_residuals.data, jf_residuals.filter)
+            snr_map = get_snr(jf_residuals.data, kernel)
             target_mask = get_corrected_snr(snr_map) > 5
             # avoid being biased by sources...
-            snr_map = get_snr(jf_residuals.data, jf_residuals.filter, target_mask=target_mask)
+            snr_map = get_snr(jf_residuals.data, kernel, target_mask=target_mask)
             if correct_snr:
                 scale, offset = get_snr_correction(snr_map)
                 snr_map_corr = (snr_map + offset) / scale
@@ -2681,7 +2713,7 @@ class JFits:
         # 2. Compute flux
         with Task("Measuring fluxes..."):
             flux_map, *_ = get_flux(
-                jf_residuals.data, jf_residuals.filter,
+                jf_residuals.data, kernel,
                 snr_map = snr_map_corr,
                 scale = scale
             )
@@ -2690,7 +2722,7 @@ class JFits:
         with Task("Computing detection limits..."):
             detlim_map = get_detlim_map(
                 jf_residuals.data,
-                jf_residuals.filter,
+                kernel,
                 snr_map = snr_map_corr,
                 scale = scale,
                 n_sigmas = detlim_nsigmas
@@ -2703,8 +2735,7 @@ class JFits:
             detlim_map *= sss_map
 
             # 5. Rescale by misalignement attenuation
-            psf = jf_residuals.stpsf(wfe=False, _remove_coronagraphic_mask=True, align_psf=False)
-            missalignment_attenuation = np.sum(psf*psf) / np.sum(psf * shift_image(psf, 0.5, 0.5))
+            missalignment_attenuation = np.sum(kernel*kernel) / np.sum(kernel * shift_image(kernel, 0.5, 0.5)) # > 1
             detlim_map *= missalignment_attenuation
 
             # 5. Rescale based on transmission map
