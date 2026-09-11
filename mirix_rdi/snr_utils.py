@@ -318,7 +318,7 @@ def get_snr(
     psf_or_filter:np.ndarray|str,
     target_mask:np.ndarray = None,
     weights: np.ndarray | bool | None = True,
-    nanmedstd_switch: int = 400
+    nanmedstd_switch: int = -1
 ):
     """
     Calculate the SNR map of an image (residuals).

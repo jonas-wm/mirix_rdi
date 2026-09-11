@@ -1711,7 +1711,7 @@ class JFits:
         and not supported. Hence, we will use the uncertainty propagation
         from `apply_mrdi` instead.
         """
-        out_mrdi = JFits.apply_mrdi(image_jfits, reference_jfits)
+        out_mrdi = JFits.apply_mrdi(image_jfits, reference_jfits) # just to get the error propagation, we will replace the data with the PCA residuals
         residual_image = apply_pca(
             image_jfits.data,
             [r.data for r in reference_jfits],
@@ -2576,7 +2576,7 @@ class JFits:
         correct_snr: bool = True,
         detlim_nsigmas: float = 5.0,
         npix_per_element: int = 1,
-        attenuation_map: np.ndarray = None,
+        transmission_map: np.ndarray = None,
         # 2. Inversion stuff
         align2north: bool = True,
         distance_pc = None,
@@ -2604,6 +2604,9 @@ class JFits:
         npix_per_element : int, optional
             The number of pixels per resolution element. Defaults to 1. Use more if within an
             aperture the effective number of pixels is different (for instance 2 if the image is symmetric).
+        transmission_map : np.ndarray, optional
+            The transmission map to use for the flux and detection limit correction. Defaults to None (no correction).
+            Use with the coronagraph.
         align2north : bool, optional
             Whether to align the resulting images to North when plotting and saving them. Defaults to True.
             Only the new extensions (SNR, FLUX, DETLIM...) will be aligned, the original data will not be modified.
@@ -2629,14 +2632,14 @@ class JFits:
         jf_residuals = self
         jf_residuals.toJy()
 
-        from .snr_utils import get_snr, get_snr_correction
+        from .snr_utils import get_snr, get_snr_correction, get_corrected_snr
         from .snr_utils import get_flux, get_detlim_map, get_small_sample_correction_map
         from .fft_utils import shift_image
 
         # 0. Parse inputs
-        if attenuation_map is None:
-            attenuation_map = np.ones(jf_residuals.data.shape[-2:])
-        assert attenuation_map.shape == jf_residuals.data.shape[-2:], f"Attenuation map must have the same shape as the data. Got {attenuation_map.shape} and {jf_residuals.data.shape[-2:]}."
+        if transmission_map is None:
+            transmission_map = np.ones(jf_residuals.data.shape[-2:])
+        assert transmission_map.shape == jf_residuals.data.shape[-2:], f"Transmission map must have the same shape as the data. Got {transmission_map.shape} and {jf_residuals.data.shape[-2:]}."
 
         if distance_pc is None:
             try:
@@ -2664,6 +2667,9 @@ class JFits:
         # 1. Compute SNR
         with Task("Computing SNR..."):
             snr_map = get_snr(jf_residuals.data, jf_residuals.filter)
+            target_mask = get_corrected_snr(snr_map) > 5
+            # avoid being biased by sources...
+            snr_map = get_snr(jf_residuals.data, jf_residuals.filter, target_mask=target_mask)
             if correct_snr:
                 scale, offset = get_snr_correction(snr_map)
                 snr_map_corr = (snr_map + offset) / scale
@@ -2701,9 +2707,9 @@ class JFits:
             missalignment_attenuation = np.sum(psf*psf) / np.sum(psf * shift_image(psf, 0.5, 0.5))
             detlim_map *= missalignment_attenuation
 
-            # 5. Rescale based on attenuation map
-            flux_map_corrected = flux_map / attenuation_map
-            detlim_map_corrected = detlim_map / attenuation_map
+            # 5. Rescale based on transmission map
+            flux_map_corrected = flux_map / transmission_map
+            detlim_map_corrected = detlim_map / transmission_map
 
         with Task("Inverting with evolutionnary grid..."):
             # 6. Invert to masses and temperatures
@@ -2753,7 +2759,7 @@ class JFits:
                 "LIM_K", detlim_temp_map, header={"BUNIT": "K", "AGE_MYR": age_myr, "DIST_PC": distance_pc, "MET_DEX": metallicity, "MODEL": inv_model, "NSIGMAS": detlim_nsigmas}
             )
             jf_residuals.add_step(
-                "ATT_MAP", attenuation_map
+                "TR_MAP", transmission_map
             )
             jf_residuals.add_step(
                 "SSS_MAP", sss_map, header={"NEL_PIX": npix_per_element, "NSIGMAS": detlim_nsigmas}
@@ -2810,6 +2816,7 @@ class JFits:
         distance_pc = self.hdul["MASS_MJ"].header["DIST_PC"]
         north_up = self.hdul["SNR"].header["NORTH_UP"]
         rot_angle_rad = self.get_rotation() if not north_up else 0.0
+        fqpm_rot_angle_deg = np.degrees(rot_angle_rad - self.get_rotation()) - 4.835
 
         plt.figure(figsize=(20, 10))
         plt.suptitle(f"Residuals for {self.target} (pid: {self.pid}, obs: {self.observation_number}, filter: {self.filter})")
@@ -2822,16 +2829,16 @@ class JFits:
             circle_outer = circle_outer,
             colorbar_label="Flux [Jy/pixel]",
             vmax = 3 * nanmedstd(self.data),
-            fqpm_width = fqpm_width
+            fqpm_width = fqpm_width,
+            fqpm_angle = fqpm_rot_angle_deg
         )
         gstar = GStar(self.target)
         gstar.plot(
-            self.observation_date, rot_angle_rad, radius_arcsec=10, color="red"
+            self.observation_date, rot_angle_rad, radius_arcsec=10, color="black"
         )
         RGrid.plot_north_east(
             rot_angle_rad
         )
-        rot_angle_deg = np.degrees(rot_angle_rad)
  
         plt.subplot(2, 4, 2)
         plt.title("Flux map")
@@ -2843,7 +2850,7 @@ class JFits:
             circle_outer = circle_outer,
             colormap="plasma",
             colorbar_label="Flux [Jy]",
-            fqpm_angle = rot_angle_deg - 4.835,
+            fqpm_angle = fqpm_rot_angle_deg,
             fqpm_width = fqpm_width,
             qmax=1
         )
@@ -2858,7 +2865,7 @@ class JFits:
             colormap="inferno",
             colorbar_label=r"Mass [$M_{Jup}$]",
             qmax=1,
-            fqpm_angle = rot_angle_deg - 4.835,
+            fqpm_angle = fqpm_rot_angle_deg,
             fqpm_width=fqpm_width
         )
         plt.subplot(2, 4, 4)
@@ -2871,13 +2878,14 @@ class JFits:
             circle_outer = circle_outer,
             colormap="magma",
             colorbar_label=r"Temperature [K]",
-            fqpm_angle = rot_angle_deg - 4.835,
+            fqpm_angle = fqpm_rot_angle_deg,
             qmax=1,
             fqpm_width=fqpm_width
         )
 
         circle_inner = circle_inner * distance_pc if circle_inner is not None else None
         circle_outer = circle_outer * distance_pc if circle_outer is not None else None
+        fqpm_width = fqpm_width * distance_pc if fqpm_width is not None else None
         plt.subplot(2, 4, 5)
         plt.title("SNR map")
         plot_image2d(
@@ -2885,12 +2893,12 @@ class JFits:
             circle_inner = circle_inner,
             colorbar_shrink=0.7,
             circle_outer = circle_outer,
-            vmax=10,
+            vmax=15,
             vmin=-5,
             colormap="snr[5, 0.75]",
             colorbar_label="SNR",
             distance_pc=distance_pc,
-            fqpm_angle = rot_angle_deg - 4.835,
+            fqpm_angle = fqpm_rot_angle_deg,
             fqpm_width=fqpm_width
         )
         plt.subplot(2, 4, 6)
@@ -2907,8 +2915,8 @@ class JFits:
             log_scale=True,
             qmax=1,
             distance_pc=distance_pc,
-            fqpm_angle = rot_angle_deg - 4.835,
-            fqpm_width=fqpm_width
+            #fqpm_angle = fqpm_rot_angle_deg,
+            #fqpm_width=fqpm_width
         )
         plt.subplot(2, 4, 7)
         plt.title("Detection limit mass map")
@@ -2920,27 +2928,26 @@ class JFits:
             colormap="inferno",
             colorbar_label=r"5 $\sigma$ detection limit [M$_{Jup}$]",
             colorbar_shrink=0.7,
-            log_scale=False,
+            log_scale=True,
             qmax=1,
             distance_pc=distance_pc,
-            fqpm_angle = rot_angle_deg - 4.835,
-            fqpm_width=fqpm_width
+            #fqpm_angle = fqpm_rot_angle_deg,
+            #fqpm_width=fqpm_width
         )
         plt.subplot(2, 4, 8)
         plt.title("Detection limit temperature map")
         plot_image2d(
-            detlim_temp_map,    
-            symmetric_colorbar=False,
+            detlim_temp_map,
             circle_inner = circle_inner,
             circle_outer = circle_outer,
             colormap="magma",
             colorbar_label=r"5 $\sigma$ detection limit [K]",
             colorbar_shrink=0.7,
-            log_scale=False,
+            log_scale=True,
             qmax=1,
             distance_pc=distance_pc,
-            fqpm_angle = rot_angle_deg - 4.835,
-            fqpm_width=fqpm_width
+            #fqpm_angle = fqpm_rot_angle_deg,
+            #fqpm_width=fqpm_width
         )
 
         plt.tight_layout()
