@@ -3017,8 +3017,9 @@ class JFits:
             #fqpm_angle = fqpm_rot_angle_deg,
             #fqpm_width=fqpm_width
         )
+        # get ax position
+        ax_pos = plt.gca().get_position()
     
-        
     
         # 1. Flux detlim
         plt.subplot(gs[2, 1])
@@ -3041,6 +3042,9 @@ class JFits:
             xmax = circle_outer
         plt.xlim(xmin, xmax)
         plt.ylabel("Detection limit [Jy]")
+        # set ax pos and all
+        current_ax_pos = plt.gca().get_position()
+        plt.gca().set_position([current_ax_pos.x0, current_ax_pos.y0, ax_pos.width, current_ax_pos.height])
 
         plt.subplot(gs[2, 2])
         plt.title("Mass detection limits")
@@ -3055,6 +3059,8 @@ class JFits:
         plt.legend()
         plt.xlim(xmin, xmax)
         plt.ylabel(r"Detection limit [$M_{Jup}$]")
+        current_ax_pos = plt.gca().get_position()
+        plt.gca().set_position([current_ax_pos.x0, current_ax_pos.y0, ax_pos.width, current_ax_pos.height])
     
         plt.subplot(gs[2, 3])
         plt.title(r"Azimutal $\sigma$")
@@ -3098,6 +3104,9 @@ class JFits:
         plt.xlim(xmin, xmax)
         plt.ylabel(r"Azimutal $\sigma$ [Jy/pixel]")
         plt.xlabel("Separation [arcsec]")
+
+        current_ax_pos = plt.gca().get_position()
+        plt.gca().set_position([current_ax_pos.x0, current_ax_pos.y0, ax_pos.width, current_ax_pos.height])
 
     
     
