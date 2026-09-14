@@ -616,6 +616,12 @@ class RGrid:
                 log_scale = False
         if log_scale:
             assert symlog_threshold is not None or vmin > 0, "Log scale requires either a symlog threshold or a positive vmin."
+
+        # update vmin and vmax if too close to machine precision
+        if vmin != 0:
+            if np.abs(vmin - vmax) / np.abs(vmin) < 1e-5:
+                vmin = vmax / 1.1
+                vmax = vmax * 1.1
                 
         
         Z = image
@@ -880,7 +886,8 @@ class RGrid:
             ax3 = ax1.secondary_xaxis('top', functions=(forward, backward))
             ax3.set_xlabel("Separation [au]")
             plt.sca(ax1)  # set back the current axis to the original one, in case the user wants to plot something else on it after
-                
+            #pos = ax1.get_position()
+            #ax1.set_position([pos.x0, pos.y0, pos.width, pos.height*0.8])
 
     def make_gif(
         self,
@@ -1135,4 +1142,26 @@ def plot_north_east(wcs: WCS = 0, color="black", relative_arrow_size:float = 0.1
         Margin from the tip of the arrows to place the text, by default 0.15.
     """
     RGrid.plot_north_east(wcs, color=color, relative_arrow_size=relative_arrow_size, relative_text_margin=relative_text_margin)
+
+
+def plot_radial_profile(
+    r_array: np.ndarray, profile_array: np.ndarray,
+    contrast_scale: float = None, distance_pc: float = None,
+    **kwargs
+):
+    """
+    Plots a radial profile. Uses plt.<method>, therefore it uses the current subplot.
     
+    Parameters
+    ----------
+    r_array : np.ndarray
+        1D array representing the radial distances. Expected to be in arcseconds.
+    profile_array : np.ndarray
+        1D array representing the profile values at each radial distance. Are expected to be in Jy.
+    contrast_scale : float, optional
+        If provided, adds a twin y axis in contrast scale, by default None. Put the flux of the star here, in the same units 
+        as the profile array (probably Jy).
+    distance_pc : float, optional
+        If provided, adds a twin x axis in au scale, by default None. Put the distance to the object here, in parsecs.
+    """
+    RGrid.plot_radial_profile(r_array, profile_array, contrast_scale=contrast_scale, distance_pc=distance_pc, **kwargs)

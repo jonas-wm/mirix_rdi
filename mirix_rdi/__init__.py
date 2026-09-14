@@ -42,4 +42,4 @@ from .snr_utils import get_flux
 from .snr_utils import get_morphology, get_badpix_morphology
 
 # 10. Grid
-from .rgrid import RGrid, plot_image2d, plot_north_east
+from .rgrid import RGrid, plot_image2d, plot_north_east, plot_radial_profile

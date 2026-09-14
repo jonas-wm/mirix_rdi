@@ -2614,6 +2614,11 @@ class JFits:
         inv_model: str = "hades",
         age_myr: float = None,
         metallicity: float = 0,
+        # 3. Curves
+        completeness = [0.50, 0.75, 0.90],
+        # 4. Header Stuff
+        stellar_flux_jy: float = None,
+        # 5. Saving
         save_to: str = None
     ):
         """
@@ -2650,6 +2655,11 @@ class JFits:
             if not found).
         metallicity : float, optional
             The metallicity of the object (in solar dex). Defaults to 0 (solar metallicity).
+        completeness : list of float, optional
+            The completeness levels to use for the detection limit curves. Defaults to [0.50, 0.75, 0.90].
+        stellar_flux_jy : float, optional
+            The stellar flux in Jy. If not provided, it will be retrieved automatically from Vizier, but you should prefer
+            on sky measurements if available.
         save_to : str, optional
             If provided, saves the resulting `JFits` object to the given path.
             If the path is a folder, the filename is automatically chosen.
@@ -2664,7 +2674,7 @@ class JFits:
         jf_residuals.toJy()
 
         from .snr_utils import get_snr, get_snr_correction, get_corrected_snr
-        from .snr_utils import get_flux, get_detlim_map, get_small_sample_correction_map
+        from .snr_utils import get_flux, get_detlim_map, get_small_sample_correction_map, get_radial_profile, get_detlim_curve
         from .fft_utils import shift_image
 
         # 0. Parse inputs
@@ -2738,12 +2748,12 @@ class JFits:
             missalignment_attenuation = np.sum(kernel*kernel) / np.sum(kernel * shift_image(kernel, 0.5, 0.5)) # > 1
             detlim_map *= missalignment_attenuation
 
-            # 5. Rescale based on transmission map
+            # 6. Rescale based on transmission map
             flux_map_corrected = flux_map / transmission_map
             detlim_map_corrected = detlim_map / transmission_map
 
         with Task("Inverting with evolutionnary grid..."):
-            # 6. Invert to masses and temperatures
+            # 7. Invert to masses and temperatures
             einv_mass = EInversion(
                 model=inv_model,
                 scheme=f"{jf_residuals.filter_id},a,z->m"
@@ -2764,17 +2774,47 @@ class JFits:
             detlim_temp_map, detlim_temp_map_upper, detlim_temp_map_lower = einv_temp(detlim_map_corrected, age_myr, metallicity, distance_pc=distance_pc)
             detlim_temp_map, detlim_temp_map_upper, detlim_temp_map_lower = einv_temp.sort(detlim_temp_map, detlim_temp_map_upper, detlim_temp_map_lower, detlim_map_corrected)
 
+        # 8. Collect stellar flux if necessary
+        flux_is_from_vizier = False
+        if stellar_flux_jy is None:
+            with Task("Retrieving stellar flux from Vizier..."):
+                try:
+                    stellar_flux_jy = get_photometry_jy(self._target, self.filter)
+                    flux_is_from_vizier = True
+                except Exception as e:
+                    Message(f"Unable to retrieve the stellar flux for {self._target} in {self.filter}: {e}", "!")
+                    stellar_flux_jy = np.nan
+        self.hdul[0].header["STFLUXJY"] = stellar_flux_jy
+        self.hdul[0].header["FLUX_SRC"] = "VIZIER" if flux_is_from_vizier else "MEASURED"
+
+        # 9. Add 1D detection limits
+        with Task("Computing 1D detection limits..."):
+            # a. In flux
+            detlim_1D_jy = []
+            for comp_q in completeness:
+                r, tr1D = get_radial_profile(transmission_map, aggregate_func = lambda x: np.nanquantile(x, 1-comp_q))
+                r, detlim1D = get_detlim_curve(detlim_map, detlim_Nsigma=detlim_nsigmas, completeness=comp_q, pixel2arcsec=self.pixel2arcsec)
+                detlim_1D_jy.append(detlim1D / tr1D)
+            detlim_1D_jy = np.array(detlim_1D_jy)
+
+            # b. Convert to masses and temperatures
+            detlim_mass1D, detlim_mass1D_upper, detlim_mass1D_lower = einv_mass(detlim_1D_jy, age_myr, metallicity, distance_pc=distance_pc)
+            detlim_mass1D, *_ = einv_mass.sort(detlim_mass1D, detlim_mass1D_upper, detlim_mass1D_lower, detlim_1D_jy)
+            detlim_temp1D, detlim_temp1D_upper, detlim_temp1D_lower = einv_temp(detlim_1D_jy, age_myr, metallicity, distance_pc=distance_pc)
+            detlim_temp1D, *_ = einv_temp.sort(detlim_temp1D, detlim_temp1D_upper, detlim_temp1D_lower, detlim_1D_jy)
+ 
+
         with Task("Saving results..."):
             # a. SNR
             jf_residuals.add_step(
-                "SNR", snr_map_corr, header={"SCALE": scale, "OFFSET": offset}
+                "SNR", snr_map_corr, header={"SCALE": scale, "OFFSET": offset, "DESC": "Signal-to-noise ratio map, corrected to be gaussian."}
             )
             # b. Fluxes
             jf_residuals.add_step(
-                "FLUX_JY", flux_map_corrected, header={"BUNIT": "Jy"}
+                "FLUX_JY", flux_map_corrected, header={"BUNIT": "Jy", "DESC": "Measured flux map"}
             )
             jf_residuals.add_step(
-                "LIM_JY", detlim_map_corrected, header={"BUNIT": "Jy", "NSIGMAS": detlim_nsigmas}
+                "LIM_JY", detlim_map_corrected, header={"BUNIT": "Jy", "NSIGMAS": detlim_nsigmas, "DESC": "Nsigma detection limit map in flux."}
             )
             # c. Masses
             jf_residuals.add_step(
@@ -2790,16 +2830,32 @@ class JFits:
                 "LIM_K", detlim_temp_map, header={"BUNIT": "K", "AGE_MYR": age_myr, "DIST_PC": distance_pc, "MET_DEX": metallicity, "MODEL": inv_model, "NSIGMAS": detlim_nsigmas}
             )
             jf_residuals.add_step(
-                "TR_MAP", transmission_map
+                "TR_MAP", transmission_map, header={"BUNIT": "fraction", "DESC": "Transmission map (important for coronagraphs)."}
             )
             jf_residuals.add_step(
-                "SSS_MAP", sss_map, header={"NEL_PIX": npix_per_element, "NSIGMAS": detlim_nsigmas}
+                "SSS_MAP", sss_map, header={"NEL_PIX": npix_per_element, "NSIGMAS": detlim_nsigmas, "DESC": "Small sample statistics correction map for the NSigmas detection limit."}
+            )
+            jf_residuals.add_step(
+                "SEPARCSEC", r, header={"BUNIT": "arcsec", "DESC": "Separation from the star in arcseconds for the 1D detection limit curves."}
+            )
+            jf_residuals.add_step(
+                "DET_COMP", np.array(completeness), header={"BUNIT": "fraction", "DESC": "Completeness levels used for the 1D detection limit curves."}
+            )
+            jf_residuals.add_step(
+                "DET1D_JY", np.array(detlim_1D_jy), header={"BUNIT": "Jy", "NSIGMAS": detlim_nsigmas, "DESC": "1D detection limit curves in flux for the given completeness levels."}
+            )
+            jf_residuals.add_step(
+                "DET1D_MJ", np.array(detlim_mass1D), header={"BUNIT": "MJup", "AGE_MYR": age_myr, "DIST_PC": distance_pc, "MET_DEX": metallicity, "MODEL": inv_model, "NSIGMAS": detlim_nsigmas, "DESC": "1D detection limit curves in mass for the given completeness levels."}
+            )
+            jf_residuals.add_step(
+                "DET1D_K", np.array(detlim_temp1D), header={"BUNIT": "K", "AGE_MYR": age_myr, "DIST_PC": distance_pc, "MET_DEX": metallicity, "MODEL": inv_model, "NSIGMAS": detlim_nsigmas, "DESC": "1D detection limit curves in temperature for the given completeness levels."}
             )
 
         for ext in ["SNR", "FLUX_JY", "LIM_JY", "MASS_MJ", "LIM_MJUP", "TEMP_K", "LIM_K"]:
             jf_residuals.hdul[ext].header["NORTH_UP"] = align2north
             if align2north:
                 jf_residuals._set_data(ext, jf_residuals.align2north(jf_residuals.hdul[ext].data))
+
 
         if save_to is not None:
             if os.path.isdir(save_to):
@@ -2833,10 +2889,15 @@ class JFits:
         All plots are correctly oriented to North, except for the residuals.
         """
         import matplotlib.pyplot as plt
-        from .rgrid import plot_image2d
-        from .snr_utils import nanmedstd
+        from .rgrid import plot_image2d, plot_radial_profile
+        from .snr_utils import nanmedstd, get_radial_profile
 
-        # 1. Ge tnecessary data from the HDU list
+
+
+        # ---------------------- #
+        # !-- Data Retrieval --! #
+        # ---------------------- #
+
         flux_map = self.hdul["FLUX_JY"].data
         mass_map = self.hdul["MASS_MJ"].data
         temp_map = self.hdul["TEMP_K"].data
@@ -2845,13 +2906,30 @@ class JFits:
         detlim_mass_map = self.hdul["LIM_MJUP"].data
         detlim_temp_map = self.hdul["LIM_K"].data
         distance_pc = self.hdul["MASS_MJ"].header["DIST_PC"]
+        stellar_flux_jy = self.hdul[0].header["STFLUXJY"]
+        stellar_flux_jy = None if np.isnan(stellar_flux_jy) else stellar_flux_jy
+        r = self.hdul["SEPARCSEC"].data
+        completeness = self.hdul["DET_COMP"].data
+        detlim_1D_jy = self.hdul["DET1D_JY"].data
+        detlim_1D_mjup = self.hdul["DET1D_MJ"].data
+        # detlim_1D_k = self.hdul["DET1D_K"].data
+        transmission_map = self.hdul["TR_MAP"].data
         north_up = self.hdul["SNR"].header["NORTH_UP"]
         rot_angle_rad = self.get_rotation() if not north_up else 0.0
         fqpm_rot_angle_deg = np.degrees(rot_angle_rad - self.get_rotation()) - 4.835
 
-        plt.figure(figsize=(20, 10))
+        plt.figure(figsize=(20, 13))
+        gs = plt.GridSpec(3, 4, height_ratios=[1, 1, 1], wspace=0.5, hspace=0.3)
+
         plt.suptitle(f"Residuals for {self.target} (pid: {self.pid}, obs: {self.observation_number}, filter: {self.filter})")
-        plt.subplot(2, 4, 1)
+        #plt.subplot(2, 4, 1)
+
+        # ------------------------ #
+        # !-- Measurement Maps --! #
+        # ------------------------ #
+    
+        # 1. Residuals
+        plt.subplot(gs[0, 0])
         plot_image2d(
             self.align2north(self.data) if north_up else self.data,
             symmetric_colorbar=True,
@@ -2870,8 +2948,10 @@ class JFits:
         RGrid.plot_north_east(
             rot_angle_rad
         )
- 
-        plt.subplot(2, 4, 2)
+    
+        # 2. Flux
+        #plt.subplot(2, 4, 2)
+        plt.subplot(gs[0, 1])
         plt.title("Flux map")
         plot_image2d(
             flux_map,
@@ -2885,7 +2965,9 @@ class JFits:
             fqpm_width = fqpm_width,
             qmax=1
         )
-        plt.subplot(2, 4, 3)
+        # 3. Mass
+        #plt.subplot(2, 4, 3)
+        plt.subplot(gs[0, 2])
         plt.title("Mass map")
         plot_image2d(
             mass_map,
@@ -2899,7 +2981,9 @@ class JFits:
             fqpm_angle = fqpm_rot_angle_deg,
             fqpm_width=fqpm_width
         )
-        plt.subplot(2, 4, 4)
+        # 4. Temperature
+        #plt.subplot(2, 4, 4)
+        plt.subplot(gs[0, 3])
         plt.title("Temperature map")
         plot_image2d(
             temp_map,
@@ -2913,11 +2997,126 @@ class JFits:
             qmax=1,
             fqpm_width=fqpm_width
         )
+    
+        # --------------------- #
+        # !-- Detlim Curves --! #
+        # --------------------- #
+    
+        # 1. Transmission map
+        plt.subplot(gs[2, 0])
+        plt.title("Transmission map")
+        plot_image2d(
+            transmission_map,
+            circle_inner = circle_inner,
+            circle_outer = circle_outer,
+            colormap="gray",
+            colorbar_label=r"Transmission",
+            colorbar_shrink=0.7,
+            vmax=1,
+            vmin=0,
+            #fqpm_angle = fqpm_rot_angle_deg,
+            #fqpm_width=fqpm_width
+        )
+    
+        
+    
+        # 1. Flux detlim
+        plt.subplot(gs[2, 1])
+        plt.title("Flux detection limits")
+        
+        cc_cmap = plt.get_cmap("plasma")
+        for i, comp_q in enumerate(completeness):
+            cc1D = detlim_1D_jy[i]
+            plot_radial_profile(
+                r, cc1D,
+                label=f"{comp_q:.1%} completeness", color=cc_cmap(i/len(completeness)),
+                distance_pc=distance_pc if i == 0 else None,
+                contrast_scale=stellar_flux_jy if i == 0 else None
+            )
+        plt.legend()
+        xmin, xmax = np.nanmin(r), np.nanmax(r)
+        if circle_inner is not None:
+            xmin = circle_inner
+        if circle_outer is not None:
+            xmax = circle_outer
+        plt.xlim(xmin, xmax)
+        plt.ylabel("Detection limit [Jy]")
 
+        plt.subplot(gs[2, 2])
+        plt.title("Mass detection limits")
+        cc_cmap = plt.get_cmap("inferno")
+        for i, comp_q in enumerate(completeness):
+            cc1D = detlim_1D_mjup[i]
+            plot_radial_profile(
+                r, cc1D,
+                label=f"{comp_q:.1%} completeness", color=cc_cmap(i/len(completeness)),
+                distance_pc=distance_pc if i == 0 else None
+            )
+        plt.legend()
+        plt.xlim(xmin, xmax)
+        plt.ylabel(r"Detection limit [$M_{Jup}$]")
+    
+        plt.subplot(gs[2, 3])
+        plt.title(r"Azimutal $\sigma$")
+        cc_cmap = plt.get_cmap("Set1")
+        # 1. Measure the 
+
+        plt.yscale("log")
+        
+        r, azim_std = get_radial_profile(
+            self.data, pixel2arcsec=self.pixel2arcsec
+        )
+        r, azim_error = get_radial_profile(
+            self.error, pixel2arcsec=self.pixel2arcsec, aggregate_func=np.nanmedian
+        )
+        r, azim_photon_noise = get_radial_profile(
+            self.photon_noise, pixel2arcsec=self.pixel2arcsec, aggregate_func=np.nanmedian
+        )
+        r, azim_read_noise = get_radial_profile(
+            self.read_noise, pixel2arcsec=self.pixel2arcsec, aggregate_func=np.nanmedian
+        )
+        r, azim_flat_noise = get_radial_profile(
+            self.flat_noise, pixel2arcsec=self.pixel2arcsec, aggregate_func=np.nanmedian
+        )
+        colors = [
+            "black", "red", "darkblue", "darkgreen", "goldenrod"
+        ]
+        for i, (label, azim) in enumerate([
+            ("Measured", azim_std),
+            ("Expected", azim_error),
+            ("Photon noise", azim_photon_noise),
+            ("Read noise", azim_read_noise),
+            ("Flat noise", azim_flat_noise)
+        ]):
+            plot_radial_profile(
+                r, azim,
+                label=label, color=colors[i],
+                distance_pc=distance_pc if i == 0 else None,
+                linestyle="-" if i in [0, 1] else "--"
+            )
+        plt.legend(fontsize=8)
+        plt.xlim(xmin, xmax)
+        plt.ylabel(r"Azimutal $\sigma$ [Jy/pixel]")
+        plt.xlabel("Separation [arcsec]")
+
+    
+    
+    
+    
+    
         circle_inner = circle_inner * distance_pc if circle_inner is not None else None
         circle_outer = circle_outer * distance_pc if circle_outer is not None else None
         fqpm_width = fqpm_width * distance_pc if fqpm_width is not None else None
-        plt.subplot(2, 4, 5)
+            
+        
+    
+    
+        # ------------------- #
+        # !-- Detlim Maps --! #
+        # ------------------- #
+    
+        #plt.subplot(2, 4, 5)
+        plt.subplot(gs[1, 0])
         plt.title("SNR map")
         plot_image2d(
             snr_map_corr,
@@ -2932,7 +3131,8 @@ class JFits:
             fqpm_angle = fqpm_rot_angle_deg,
             fqpm_width=fqpm_width
         )
-        plt.subplot(2, 4, 6)
+        #plt.subplot(2, 4, 6)
+        plt.subplot(gs[1, 1])
         plt.title("Detection limit map")
         
         plot_image2d(
@@ -2949,7 +3149,8 @@ class JFits:
             #fqpm_angle = fqpm_rot_angle_deg,
             #fqpm_width=fqpm_width
         )
-        plt.subplot(2, 4, 7)
+        #plt.subplot(2, 4, 7)
+        plt.subplot(gs[1, 2])
         plt.title("Detection limit mass map")
         plot_image2d(
             detlim_mass_map,
@@ -2965,7 +3166,8 @@ class JFits:
             #fqpm_angle = fqpm_rot_angle_deg,
             #fqpm_width=fqpm_width
         )
-        plt.subplot(2, 4, 8)
+        #plt.subplot(2, 4, 8)
+        plt.subplot(gs[1, 3])
         plt.title("Detection limit temperature map")
         plot_image2d(
             detlim_temp_map,
@@ -2980,9 +3182,8 @@ class JFits:
             #fqpm_angle = fqpm_rot_angle_deg,
             #fqpm_width=fqpm_width
         )
-
-        plt.tight_layout()
-
+    
+    
         if save_to is not None:
             if os.path.isdir(save_to):
                 if circle_outer is None:
@@ -2991,12 +3192,12 @@ class JFits:
                     circle_inner = 0.0
                 if fqpm_width is None:
                     fqpm_width = 0.0
-
+    
                 filename = self.nice_filename("residuals.fits").replace(".fits", f"plot-{circle_outer*10:.0f}-{circle_inner*10:.0f}-{fqpm_width*10:.0f}.png")
                 save_to = os.path.join(save_to, filename)
             plt.savefig(save_to, dpi=300)
             Message(f"Analysis plot saved to: {cstr(save_to):g}", "#")
-
-
+    
+    
         plt.show()
-            
+                
