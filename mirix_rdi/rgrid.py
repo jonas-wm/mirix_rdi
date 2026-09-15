@@ -504,7 +504,8 @@ class RGrid:
         circle_outer:float = None,
         fqpm_width:float = None,
         fqpm_angle:float = -4.835,
-        lw:float = 1.5
+        lw:float = 1.5,
+        metadata:dict = {}
     ):
         """
         Plots on the current ax the value of the input array
@@ -555,6 +556,11 @@ class RGrid:
             Defaults to -4.835 degrees, which is the angle of the FQPM for JWST MIRI. 
         lw: float, optional
             Line width for the FQPM pattern and the circles. Defaults to 1.5.
+        metadata: dict, optional
+            The provided dictionnary will be modified in place to add arguments
+            to pass for an identical plot. For instance, if vmin and vmax are set automatically,
+            they will be added to the metadata dict, so that the user can reproduce the same plot later,
+            with: `plot_image2d(image, **metadata)`.
         """
         if image.ndim > 2:
             # squeeze extra dimensions, if any
@@ -622,6 +628,25 @@ class RGrid:
             if np.abs(vmin - vmax) / np.abs(vmin) < 1e-5:
                 vmin = vmax / 1.1
                 vmax = vmax * 1.1
+
+        metadata.update({
+            "qmin": qmin,
+            "qmax": qmax,
+            "vmin": vmin,
+            "vmax": vmax,
+            "log_scale": log_scale,
+            "symlog_threshold": symlog_threshold,
+            "colorbar_label": colorbar_label,
+            "colormap": colormap,
+            "colorbar_shrink": colorbar_shrink,
+            "colorbar_pad": colorbar_pad,
+            "symmetric_colorbar": symmetric_colorbar,
+            "circle_inner": circle_inner,
+            "circle_outer": circle_outer,
+            "fqpm_width": fqpm_width,
+            "fqpm_angle": fqpm_angle,
+            "lw": lw,
+        })
                 
         
         Z = image
@@ -1038,7 +1063,8 @@ def plot_image2d(
     fqpm_angle: float = -4.835,
     lw: float = 1.5,
     pixel2arcsec: float = 0.11,
-    distance_pc: float = None
+    distance_pc: float = None,
+    metadata: dict = {}
 ):
     """
     Plots on the current ax the value of the input array
@@ -1097,7 +1123,17 @@ def plot_image2d(
         Distance to the object in parsecs. If None, not used, by default None.
         If provided, the x axis of the plot will be in au instead of arcseconds,
         and circle radii needs to be provided in AU.
+    metadata: dict, optional
+        The provided dictionnary will be modified in place to add arguments
+        to pass for an identical plot. For instance, if vmin and vmax are set automatically,
+        they will be added to the metadata dict, so that the user can reproduce the same plot later,
+        with: `plot_image2d(image, **metadata)`.
+        
     """
+    metadata.update({
+        "distance_pc": distance_pc,
+        "pixel2arcsec": pixel2arcsec,
+    })
     
     rgrid = RGrid.from_image(image, distance_pc=distance_pc, pixel2arcsec=pixel2arcsec)
     if distance_pc is not None:
@@ -1119,7 +1155,8 @@ def plot_image2d(
         circle_outer=circle_outer,
         fqpm_width=fqpm_width,
         fqpm_angle=fqpm_angle,
-        lw=lw
+        lw=lw,
+        metadata=metadata
     )
 
 

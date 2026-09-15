@@ -998,10 +998,10 @@ def get_alignment_transmission_map(
     # 6. Compute stellar PSF derivative
     dPs_dx = (shift_image(stellar_psf, dy=0, dx=dx) - shift_image(stellar_psf, dy=0, dx=-dx)) / (2 * dx) # shape (ny, nx)
     dPs_dy = (shift_image(stellar_psf, dy=dy, dx=0) - shift_image(stellar_psf, dy=-dy, dx=0)) / (2 * dy) # shape (ny, nx)
-    gradPs = np.stack([dPs_dx, dPs_dy], axis=0) # shape (2, ny, nx)
+    # gradPs = np.stack([dPs_dx, dPs_dy], axis=0) # shape (2, ny, nx)
 
     # 7. Compute correlations with kernel
-    PcKernel = fftconvolve(companion_psf, kernel[::-1, ::-1], mode='same')
+    PcKernel = np.sum(companion_psf * kernel) # shape ()
     PsKernel = fftconvolve(stellar_psf, kernel[::-1, ::-1], mode='same')
 
     # 8. Compute the transmission map
@@ -1011,7 +1011,9 @@ def get_alignment_transmission_map(
     Ha0_inv_gradB = np.linalg.matmul(Ha0_inv, gradB.reshape(2, -1)).reshape(2, *gradB.shape[1:]) # shape (2, ny, nx)
     #Ha0_inv_gradB_dot_gradPs = np.sum(Ha0_inv_gradB * gradPs, axis=0) # shape (ny, nx)
     #Tr_map2 = fftconvolve(Ha0_inv_gradB_dot_gradPs, kernel[::-1, ::-1], mode='same') # shape (ny, nx)
-    gradPsKernel = fftconvolve(gradPs, kernel[::-1, ::-1], mode='same') # shape (2, ny, nx)
+    dPs_dx_kernel = fftconvolve(dPs_dx, kernel[::-1, ::-1], mode='same') # shape (ny, nx)
+    dPs_dy_kernel = fftconvolve(dPs_dy, kernel[::-1, ::-1], mode='same') # shape (ny, nx)
+    gradPsKernel = np.stack([dPs_dx_kernel, dPs_dy_kernel], axis=0) # shape (2, ny, nx)
     Tr_map2 = np.sum(Ha0_inv_gradB * gradPsKernel, axis=0) # shape (ny, nx)
 
     Tr_map = Tr_map1 + Tr_map2 - Tr_map3
