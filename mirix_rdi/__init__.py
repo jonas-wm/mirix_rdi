@@ -40,6 +40,7 @@ from .snr_utils import get_gaussian_kernel, get_aperture_kernel
 from .snr_utils import get_small_sample_correction_map
 from .snr_utils import get_flux
 from .snr_utils import get_morphology, get_badpix_morphology
+from .snr_utils import get_alignment_transmission_map
 
 # 10. Grid
 from .rgrid import RGrid, plot_image2d, plot_north_east, plot_radial_profile

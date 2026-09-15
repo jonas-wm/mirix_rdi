@@ -887,35 +887,143 @@ def get_badpix_morphology(
 
     return get_morphology(image_array2d, psf_kernel, alt_kernel, weights=weights)
 
-#def get_galaxy_morphology(
-#    image_array2d: np.ndarray,
-#    psf_or_filter:np.ndarray|str,
-#    weights: np.ndarray | bool | None = True
-#):
-#    """
-#    Checks for extended sources (for instance galaxies) who might generate a PSF signature.
-#
-#    Parameters
-#    ----------
-#    image_array2d : np.ndarray
-#        2D array, residuals.
-#    psf_or_filter : np.ndarray or str
-#        Either a 2D array representing the PSF kernel or a string representing the filter name.
-#    weights : np.ndarray | bool | None, optional
-#        Passed to `get_snr`.
-#    """
-#    # 1. Get the PSF kernel
-#    psf_kernel = _get_kernel(psf_or_filter)
-#
-#    # 2. Set everything above the FWHM to 0
-#    import copy
-#    alt_kernel = copy.deepcopy(psf_kernel)
-#    alt_kernel_max = np.max(alt_kernel)
-#    alt_kernel_hm = alt_kernel_max / 2
-#    alt_kernel[alt_kernel > alt_kernel_hm] = 0
-#    alt_kernel /= np.sum(alt_kernel) # renormalize
-#
-#    return get_morphology(image_array2d, psf_kernel, alt_kernel, weights=weights)
+
+
+# -------------------- #
+# !-- Transmission --! #
+# -------------------- #
+
+def get_alignment_transmission_map(
+    companion_psf:np.ndarray,
+    stellar_psf:np.ndarray = None,
+    kernel:np.ndarray|str = None
+    #weights: np.ndarray | bool | None = True,
+) -> np.ndarray:
+    """
+    Returns the throughput of the alignment step during RDI (necessary whenever you align
+    a star to the target in the pipeline, as the presence of a companion might bias the alignment).
+
+    Parameters
+    ----------
+    companion_psf : np.ndarray
+        The expected PSF of the companion, centered at the center of the image (not on the companion).
+        The shape of the PSF defines the shape of the output transmission map.
+    stellar_psf : np.ndarray, optional
+        If you expect the stellar PSF to be different from the companion PSF (e.g. if there is a coronagraphic mask
+        or if you expect some brighter fatter effect). SHould have the same shape as the companion PSF.
+        I would not pass the true image, a synthetic PSF would be better, as we rely on the spatial derivaztive of this
+        image, and the presence of noise might make things messy.
+    kernel:np.ndarray
+        The kernel used for the flux measurement (or SNR estimation). If None, the companion psf
+        will be used.
+
+    Returns
+    -------
+    np.ndarray
+        Algorithmic throughput. Divide by this to correct for oversubtraction of the companion PSF during the
+        alignment step.
+
+    Notes
+    -----
+    No particular scaling is needed for the input PSFs and kernel. The transmission map will be automatically
+    scaled to equal to one at the largest separations.
+
+    Because of the mathematical derivation of the transmission map, internally the PSFs and kernels need to
+    have odd shapes. The actual required transmission map might however need to be of even shape. Thus, all input
+    arrays will be converted to odd shapes by padding with a row and a column and shifting y half a pixel in 
+    each direction. THe resulting transmission map will be or odd shape as well, and we will shift it in the opposite
+    direction by half a pixel again and crop it to the original shape of the PSF.
+    """
+    if stellar_psf is None:
+        stellar_psf = companion_psf
+    assert companion_psf.shape == stellar_psf.shape, "Companion PSF and stellar PSF must have the same shape."
+
+    # 1. Get the kernel
+    if isinstance(kernel, str):
+        kernel = _get_kernel(kernel)
+    elif kernel is None:
+        kernel = companion_psf
+
+    # 2. Convert shapes
+    def _to_odd_shape(array):
+        dx, dy = 0, 0
+        if array.shape[0] % 2 == 0:
+            array = np.pad(array, ((1, 0), (0, 0)), mode='constant')
+            dy = -0.5
+        if array.shape[1] % 2 == 0:
+            array = np.pad(array, ((0, 0), (1, 0)), mode='constant')
+            dx = -0.5
+        if dx != 0 or dy != 0:
+            array = shift_image(array, dx=dx, dy=dy)
+        return array
+
+    def _to_even_shape(array):
+        dx, dy = 0, 0
+        if array.shape[0] % 2 == 1:
+            array = array[1:, :]
+            dy = 0.5
+        if array.shape[1] % 2 == 1:
+            array = array[:, 1:]
+            dx = 0.5
+        if dx != 0 or dy != 0:
+            array = shift_image(array, dx=dx, dy=dy)
+        return array
+
+    companion_psf = _to_odd_shape(companion_psf)
+    stellar_psf = _to_odd_shape(stellar_psf)
+    kernel = _to_odd_shape(kernel)
+
+    # 3. Compute autocorrelations:
+    A = fftconvolve(stellar_psf, stellar_psf[::-1, ::-1], mode='same')
+    B = fftconvolve(companion_psf, stellar_psf[::-1, ::-1], mode='same')
+    
+
+    # 4. Compute their derivatives
+    dx = dy = 0.01 # for finite difference, in pixels
+    #dA_dx = (shift_image(A, dy=0, dx=dx) - shift_image(A, dy=0, dx=-dx)) / (2 * dx) # shape (ny, nx) 
+    #dA_dy = (shift_image(A, dy=dy, dx=0) - shift_image(A, dy=-dy, dx=0)) / (2 * dy) # shape (ny, nx)
+    dB_dx = (shift_image(B, dy=0, dx=dx) - shift_image(B, dy=0, dx=-dx)) / (2 * dx) # shape (ny, nx)
+    dB_dy = (shift_image(B, dy=dy, dx=0) - shift_image(B, dy=-dy, dx=0)) / (2 * dy) # shape (ny, nx)
+    A0 = A[A.shape[0]//2, A.shape[1]//2] # shape () # valid since odd shape, this is indeed the middle pixel
+
+    # 5. Compute the Inverse Hessian of A
+    d2A_dx2 = (shift_image(A, dy=0, dx=dx) - 2 * A + shift_image(A, dy=0, dx=-dx)) / (dx**2)
+    d2A_dy2 = (shift_image(A, dy=dy, dx=0) - 2 * A + shift_image(A, dy=-dy, dx=0)) / (dy**2)
+    d2A_dxdy = (shift_image(A, dy=dy, dx=dx) - shift_image(A, dy=dy, dx=-dx) - shift_image(A, dy=-dy, dx=dx) + shift_image(A, dy=-dy, dx=-dx)) / (4 * dx * dy)
+    
+    Ha = np.array([[d2A_dx2, d2A_dxdy], [d2A_dxdy, d2A_dy2]]) # shape (2, 2, ny, nx)
+    Ha0 = Ha[:, :, Ha.shape[2]//2, Ha.shape[3]//2] # shape (2, 2) # valid since odd shape, this is indeed the middle pixel
+    Ha0_inv = np.linalg.inv(Ha0) # shape (2, 2)
+
+    # 6. Compute stellar PSF derivative
+    dPs_dx = (shift_image(stellar_psf, dy=0, dx=dx) - shift_image(stellar_psf, dy=0, dx=-dx)) / (2 * dx) # shape (ny, nx)
+    dPs_dy = (shift_image(stellar_psf, dy=dy, dx=0) - shift_image(stellar_psf, dy=-dy, dx=0)) / (2 * dy) # shape (ny, nx)
+    gradPs = np.stack([dPs_dx, dPs_dy], axis=0) # shape (2, ny, nx)
+
+    # 7. Compute correlations with kernel
+    PcKernel = fftconvolve(companion_psf, kernel[::-1, ::-1], mode='same')
+    PsKernel = fftconvolve(stellar_psf, kernel[::-1, ::-1], mode='same')
+
+    # 8. Compute the transmission map
+    Tr_map1 = PcKernel # shape ()
+    Tr_map3 = B / A0 * PsKernel # shape (ny, nx)
+    gradB = np.stack([dB_dx, dB_dy], axis=0) # shape (2, ny, nx)
+    Ha0_inv_gradB = np.linalg.matmul(Ha0_inv, gradB.reshape(2, -1)).reshape(2, *gradB.shape[1:]) # shape (2, ny, nx)
+    #Ha0_inv_gradB_dot_gradPs = np.sum(Ha0_inv_gradB * gradPs, axis=0) # shape (ny, nx)
+    #Tr_map2 = fftconvolve(Ha0_inv_gradB_dot_gradPs, kernel[::-1, ::-1], mode='same') # shape (ny, nx)
+    gradPsKernel = fftconvolve(gradPs, kernel[::-1, ::-1], mode='same') # shape (2, ny, nx)
+    Tr_map2 = np.sum(Ha0_inv_gradB * gradPsKernel, axis=0) # shape (ny, nx)
+
+    Tr_map = Tr_map1 + Tr_map2 - Tr_map3
+
+    # 9. Normalize
+    #Tr_map /= np.nanmax(Tr_map)
+    Tr_map /= Tr_map1
+
+    # 10. Convert back to even shape
+    Tr_map = _to_even_shape(Tr_map)
+
+    return Tr_map
 
 
     
