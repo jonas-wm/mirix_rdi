@@ -275,135 +275,138 @@ def apply_wrdi(
 # !-- PCA RDI --! #
 # --------------- #
 
-@check_imports("kneed")
-def apply_pca(
-    science_image:np.ndarray,
-    reference_images:list[np.ndarray],
-    pca_masks:list[np.ndarray] = None,
-    sharpness:float = 0,
-    n_components:int = None,
-    normalize:bool = False,
-    subtract_mean:bool = True,
-    metadata: dict = {}
-):
-    """
-    Applies PCA-based RDI to a science image given a list of reference images.
-    
-    Parameters
-    ----------
-    science_image : np.ndarray
-        The science image to process.
-    reference_images : list[np.ndarray]
-        List of reference images to use for RDI.
-    pca_masks : list[np.ndarray]
-        One PCA subtraction will be performed per mask in this list. The masks should not intersect and their union should cover the full image.
-    sharpness : float, optional
-        An opimal k is found by the algorithm. If sharpness is 0, the optimal k will be used. Else, K = optimal_k * (1-sharpness) + len(S) * sharpness where S is the singular values array.
-    n_components : int, optional
-        If provided, this number of components will be used for all masks, overriding the optimal k found by the algorithm.
-    normalize : bool, optional
-        If True, the reference images will be normalized to the same flux. This is useful if your references contain several
-        stars of different brightness. Otherwise, do not, this would remove a potentially important degree of freedom in the PCA.
-    subtract_mean : bool, optional
-        If True, the mean of the reference images will be subtracted before performing PCA.
-        This helps avoiding the first PCA components from being dominated by the mean of the references.
-    metadata : dict, optional
-        Metadata that will be modified in place to include the knee points and number of components used for each mask. This is useful for error propagation.
-    
-    Notes
-    -----
-    The metadata will contain the following keys:
-    - "knee_points": list of knee points found for each mask.
-    - "n_components": list of number of components used for each mask.
 
-    References will be normalized to the same flux by divding by the total
-    flux in the first mask.
-    """
-    
-    # ----------------- #
-    # !-- Arguments --! #
-    # ----------------- #
-    
-    # 1. Check references
-    assert isinstance(reference_images, list), "reference_images must be a list of images (os a list of numpy arrays)!"
-    assert len(reference_images) > 0, "At least one reference image must be provided!"
-    assert isinstance(reference_images[0], np.ndarray), "reference_images must be a list of images (os a list of numpy arrays)!"
-    assert all([img.shape == science_image.shape for img in reference_images]), "All images must have the same shape!"
-    
-    # 2. Check masks
-    if pca_masks is None:
-        pca_masks = [np.ones_like(science_image, dtype=bool)]
-    assert isinstance(pca_masks, list), "pca_masks must be a list of masks (os a list of numpy arrays)!"
-    assert isinstance(pca_masks[0], np.ndarray), "pca_masks must be a list of masks (os a list of numpy arrays)!"
-    assert all([mask.shape == science_image.shape for mask in pca_masks]), "All masks must have the same shape as the images!"
-    # let's sume masks as integers and check that we get ones everywhere
-    sum_of_masks = np.sum(np.array(pca_masks, dtype=int), axis=0)
-    assert np.all(sum_of_masks == 1), "The masks must not intersect and their union must cover the full image!"
-    assert all([np.sum(mask) >= 2 * len(reference_images) for mask in pca_masks]), f"Each mask must contain at least 2 times more pixels than reference images! Got {[np.sum(mask) for mask in pca_masks]} pixels and {len(reference_images)} reference images."
 
-    # normalize inputs
-    if normalize:
-        reference_images = [img / np.nansum(img[pca_masks[0]]) for img in reference_images]
-
-    # ----------- #
-    # !-- PCA --! #
-    # ----------- #
+# @check_imports("kneed")
+# def apply_pca(
+#     science_image:np.ndarray,
+#     reference_images:list[np.ndarray],
+#     pca_masks:list[np.ndarray] = None,
+#     sharpness:float = 0,
+#     # n_components:int = None,
+#     normalize:bool = False,
+#     subtract_mean:bool = True,
+#     metadata: dict = {}
+# ):
+#     """
+#     Applies PCA-based RDI to a science image given a list of reference images.
     
-    pca_model = np.zeros_like(science_image).flatten() # we will reshape at the end
-    metadata["knee_points"] = []
-    metadata["n_components"] = []
-    metadata["components"] = [] # list of list of image, shape (n_mask, n_images, image_shape)
+#     Parameters
+#     ----------
+#     science_image : np.ndarray
+#         The science image to process.
+#     reference_images : list[np.ndarray]
+#         List of reference images to use for RDI.
+#     pca_masks : list[np.ndarray]
+#         One PCA subtraction will be performed per mask in this list. The masks should not intersect and their union should cover the full image.
+#     sharpness : float, optional
+#         An opimal k is found by the algorithm. If sharpness is 0, the optimal k will be used. Else, K = optimal_k * (1-sharpness) + len(S) * sharpness where S is the singular values array.
+#     n_components : int, optional
+#         If provided, this number of components will be used for all masks, overriding the optimal k found by the algorithm.
+#     normalize : bool, optional
+#         If True, the reference images will be normalized to the same flux. This is useful if your references contain several
+#         stars of different brightness. Otherwise, do not, this would remove a potentially important degree of freedom in the PCA.
+#     subtract_mean : bool, optional
+#         If True, the mean of the reference images will be subtracted before performing PCA.
+#         This helps avoiding the first PCA components from being dominated by the mean of the references.
+#     metadata : dict, optional
+#         Metadata that will be modified in place to include the knee points and number of components used for each mask. This is useful for error propagation.
+    
+#     Notes
+#     -----
+#     The metadata will contain the following keys:
+#     - "knee_points": list of knee points found for each mask.
+#     - "n_components": list of number of components used for each mask.
 
-    if subtract_mean:
-        mean_reference = np.median(reference_images, axis=0)
-        reference_images = [img - mean_reference for img in reference_images]
-        science_image = apply_rdi(science_image, mean_reference)
+#     References will be normalized to the same flux by divding by the total
+#     flux in the first mask.
+#     """
+    
+#     # ----------------- #
+#     # !-- Arguments --! #
+#     # ----------------- #
+    
+#     # 1. Check references
+#     assert isinstance(reference_images, list), "reference_images must be a list of images (os a list of numpy arrays)!"
+#     assert len(reference_images) > 0, "At least one reference image must be provided!"
+#     assert isinstance(reference_images[0], np.ndarray), "reference_images must be a list of images (os a list of numpy arrays)!"
+#     assert all([img.shape == science_image.shape for img in reference_images]), "All images must have the same shape!"
+    
+#     # 2. Check masks
+#     if pca_masks is None:
+#         pca_masks = [np.ones_like(science_image, dtype=bool)]
+#     assert isinstance(pca_masks, list), "pca_masks must be a list of masks (os a list of numpy arrays)!"
+#     assert isinstance(pca_masks[0], np.ndarray), "pca_masks must be a list of masks (os a list of numpy arrays)!"
+#     assert all([mask.shape == science_image.shape for mask in pca_masks]), "All masks must have the same shape as the images!"
+#     # let's sume masks as integers and check that we get ones everywhere
+#     sum_of_masks = np.sum(np.array(pca_masks, dtype=int), axis=0)
+#     assert np.all(sum_of_masks == 1), "The masks must not intersect and their union must cover the full image!"
+#     assert all([np.sum(mask) >= 2 * len(reference_images) for mask in pca_masks]), f"Each mask must contain at least 2 times more pixels than reference images! Got {[np.sum(mask) for mask in pca_masks]} pixels and {len(reference_images)} reference images."
+
+#     # normalize inputs
+#     if normalize:
+#         reference_images = [img / np.nansum(img[pca_masks[0]]) for img in reference_images]
+
+#     # ----------- #
+#     # !-- PCA --! #
+#     # ----------- #
+    
+#     pca_model = np.zeros_like(science_image).flatten() # we will reshape at the end
+#     metadata["pca_masks"] = pca_masks
+#     metadata["knee_points"] = []
+#     metadata["n_components"] = []
+#     metadata["components"] = [] # list of list of image, shape (n_mask, n_images, image_shape)
+#     metadata["sharpness"] = sharpness
+
+#     if subtract_mean:
+#         mean_reference = np.median(reference_images, axis=0)
+#         reference_images = [img - mean_reference for img in reference_images]
+#         science_image = apply_rdi(science_image, mean_reference)
         
-    with Task("Performing PCA"):
-        pb = ProgressBar(pca_masks) if len(pca_masks) > 1 else pca_masks
-        for mask in pb:
+#     with Task("Performing PCA"):
+#         pb = ProgressBar(pca_masks) if len(pca_masks) > 1 else pca_masks
+#         for mask in pb:
             
-            # 1. Prepare data matrix
-            X = np.array([img[mask].flatten() for img in reference_images]).T  # shape (n_pixels, n_references)
-            X_centered = X # Center the data
+#             # 1. Prepare data matrix
+#             X = np.array([img[mask].flatten() for img in reference_images]).T  # shape (n_pixels, n_references)
+#             X_centered = X # Center the data
             
-            # 2. Compute SVD
-            U, S, VT = np.linalg.svd(X_centered, full_matrices=False)
-            metadata["components"].append([U[:, i].T for i in range(U.shape[1])]) # shape (n_components, n_pixels_in_mask)
+#             # 2. Compute SVD
+#             U, S, VT = np.linalg.svd(X_centered, full_matrices=False)
+#             metadata["components"].append([U[:, i].T for i in range(U.shape[1])]) # shape (n_components, n_pixels_in_mask)
             
-            # 3. Find optimal number of components using the elbow method
-            from kneed import KneeLocator
-            knee = KneeLocator(range(len(S)), S, curve='convex', direction='decreasing')
-            k = knee.knee
-            metadata["knee_points"].append(k)
-            if k is None:
-                k = min(1, len(S) // 10) # Fallback to 10% of components if knee not found
-            k = np.round(k * (1 - sharpness) + len(S) * sharpness).astype(int)
-            if n_components is not None:
-                k = n_components
-                assert k <= len(S), f"n_components must be less than or equal to the number of reference images ({len(S)})! Got {k}."
-            metadata["n_components"].append(k)
+#             # 3. Find optimal number of components using the elbow method
+#             from kneed import KneeLocator
+#             knee = KneeLocator(range(len(S)), S, curve='convex', direction='decreasing')
+#             k = knee.knee
+#             metadata["knee_points"].append(k)
+#             if k is None:
+#                 k = min(1, len(S) // 10) # Fallback to 10% of components if knee not found
+#             k = np.round(k * (1 - sharpness) + len(S) * sharpness).astype(int)
+#             # clip k to be at least 1 and at most len(S)
+#             k = max(1, min(k, len(S)))
+#             metadata["n_components"].append(k)
 
-            # 4. Project science image onto PCA basis
-            y = science_image[mask].flatten()
-            y_centered = y
-            U_k = U[:, :k]
-            coefficients = U_k.T @ y_centered  # shape (k,)
-            y_pca_model = U_k @ coefficients  # shape (n_pixels,)
-            pca_model[mask.flatten()] = y_pca_model
+#             # 4. Project science image onto PCA basis
+#             y = science_image[mask].flatten()
+#             y_centered = y
+#             U_k = U[:, :k]
+#             coefficients = U_k.T @ y_centered  # shape (k,)
+#             y_pca_model = U_k @ coefficients  # shape (n_pixels,)
+#             pca_model[mask.flatten()] = y_pca_model
 
-    # reshape components metadata to 2d images (with zeros outside the mask)
-    for i, mask in enumerate(pca_masks):
-        for j in range(len(metadata["components"][i])):
-            component_image = np.zeros_like(science_image)
-            component_image[mask] = metadata["components"][i][j]
-            metadata["components"][i][j] = component_image
+#     # reshape components metadata to 2d images (with zeros outside the mask)
+#     for i, mask in enumerate(pca_masks):
+#         for j in range(len(metadata["components"][i])):
+#             component_image = np.zeros_like(science_image)
+#             component_image[mask] = metadata["components"][i][j]
+#             metadata["components"][i][j] = component_image
     
     
-    # ------------- #
-    # !-- Model --! #
-    # ------------- #
+#     # ------------- #
+#     # !-- Model --! #
+#     # ------------- #
     
-    pca_model = pca_model.reshape(science_image.shape)
-    return science_image - pca_model
+#     pca_model = pca_model.reshape(science_image.shape)
+#     return science_image - pca_model
             

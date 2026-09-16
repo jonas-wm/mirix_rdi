@@ -22,7 +22,8 @@ warnings.simplefilter("ignore", FITSFixedWarning)
 
 import oplanet
 
-from .rdi_utils import apply_brdi, apply_mrdi, apply_wrdi, apply_pca
+from .rdi_utils import apply_brdi, apply_mrdi, apply_wrdi
+from .pca_utils import apply_pca
 
 
 class JFits:
@@ -1619,8 +1620,7 @@ class JFits:
         """
         if not isinstance(reference_jfits, list):
             reference_jfits = [reference_jfits]
-        
-        metadata = {}
+
         apply_brdi(image_jfits.data, [r.data for r in reference_jfits], mask=mask, flux_ratios=flux_ratios, metadata=metadata, loss_func=loss_func)
         i = metadata["index"]
         scale = metadata["scale"]
@@ -1633,6 +1633,7 @@ class JFits:
         image_jfits:"JFits",
         reference_jfits:list["JFits"],
         mask: np.ndarray = None,
+        metadata:dict = {}
     ) -> "JFits":
         """
         Wrapper around `apply_mrdi` function with uncertainty
@@ -1641,7 +1642,6 @@ class JFits:
         if not isinstance(reference_jfits, list):
             reference_jfits = [reference_jfits]
 
-        metadata = {}
         apply_mrdi(image_jfits.data, [r.data for r in reference_jfits], mask=mask, metadata=metadata)
 
         residuals = image_jfits.copy()
@@ -1656,6 +1656,7 @@ class JFits:
         reference_jfits:list["JFits"],
         mask: np.ndarray = None,
         gamma: float = 1.0,
+        metadata:dict = {}
     ) -> "JFits":
         """
         Wrapper around `apply_wrdi` function with uncertainty
@@ -1664,7 +1665,6 @@ class JFits:
         if not isinstance(reference_jfits, list):
             reference_jfits = [reference_jfits]
 
-        metadata = {}
         apply_wrdi(image_jfits.data, [r.data for r in reference_jfits], mask=mask, metadata=metadata, gamma=gamma)
 
         residuals = image_jfits.copy()
@@ -1679,9 +1679,9 @@ class JFits:
         reference_jfits:list["JFits"],
         pca_masks:list[np.ndarray] = None,
         sharpness:float = 0,
-        n_components:int = None,
         normalize:bool = False,
-        subtract_mean:bool = True
+        subtract_mean:bool = True,
+        metadata:dict = {}
     ):
         """
         Applies PCA-based RDI to a science image given a list of reference images.
@@ -1696,14 +1696,15 @@ class JFits:
             One PCA subtraction will be performed per mask in this list. The masks should not intersect and their union should cover the full image.
         sharpness : float, optional
             An opimal k is found by the algorithm. If sharpness is 0, the optimal k will be used. Else, K = optimal_k * (1-sharpness) + len(S) * sharpness where S is the singular values array.
-        n_components : int, optional
-            If provided, this number of components will be used for all masks, overriding the optimal k found by the algorithm.
         normalize : bool, optional
             If True, the reference images will be normalized to the same flux. This is useful if your references contain several
             stars of different brightness. Otherwise, do not, this would remove a potentially important degree of freedom in the PCA.
         subtract_mean : bool, optional
             If True, the mean of the reference images will be subtracted before performing PCA.
             This helps avoiding the first PCA components from being dominated by the mean of the references.
+        metadata : dict, optional
+            A dictionary to store metadata about the PCA process, modified in place.
+            Necessary to compute PCA throughput map.
 
         Notes
         -----
@@ -1717,9 +1718,9 @@ class JFits:
             [r.data for r in reference_jfits],
             pca_masks=pca_masks,
             sharpness=sharpness,
-            n_components=n_components,
             normalize=normalize,
-            subtract_mean=subtract_mean
+            subtract_mean=subtract_mean,
+            metadata=metadata
         )
         out_mrdi._set_data("SCI", residual_image)
         return out_mrdi
@@ -2745,8 +2746,8 @@ class JFits:
             detlim_map *= sss_map
 
             # 5. Rescale by misalignement attenuation
-            missalignment_attenuation = np.sum(kernel*kernel) / np.sum(kernel * shift_image(kernel, 0.5, 0.5)) # > 1
-            detlim_map *= missalignment_attenuation
+            #missalignment_attenuation = np.sum(kernel*kernel) / np.sum(kernel * shift_image(kernel, 0.5, 0.5)) # > 1
+            #detlim_map *= missalignment_attenuation
 
             # 6. Rescale based on transmission map
             flux_map_corrected = flux_map / transmission_map
@@ -2792,7 +2793,7 @@ class JFits:
             # a. In flux
             detlim_1D_jy = []
             for comp_q in completeness:
-                r, tr1D = get_radial_profile(transmission_map, aggregate_func = lambda x: np.nanquantile(x, 1-comp_q))
+                r, tr1D = get_radial_profile(transmission_map, aggregate_func = lambda x: np.nanquantile(x, 1-comp_q), pixel2arcsec=self.pixel2arcsec)
                 r, detlim1D = get_detlim_curve(detlim_map, detlim_Nsigma=detlim_nsigmas, completeness=comp_q, pixel2arcsec=self.pixel2arcsec)
                 detlim_1D_jy.append(detlim1D / tr1D)
             detlim_1D_jy = np.array(detlim_1D_jy)
@@ -2939,7 +2940,8 @@ class JFits:
             colorbar_label="Flux [Jy/pixel]",
             vmax = 3 * nanmedstd(self.data),
             fqpm_width = fqpm_width,
-            fqpm_angle = fqpm_rot_angle_deg
+            fqpm_angle = fqpm_rot_angle_deg,
+            pixel2arcsec=self.pixel2arcsec
         )
         gstar = GStar(self.target)
         gstar.plot(
@@ -2963,7 +2965,8 @@ class JFits:
             colorbar_label="Flux [Jy]",
             fqpm_angle = fqpm_rot_angle_deg,
             fqpm_width = fqpm_width,
-            qmax=1
+            qmax=1,
+            pixel2arcsec=self.pixel2arcsec
         )
         # 3. Mass
         #plt.subplot(2, 4, 3)
@@ -2979,7 +2982,8 @@ class JFits:
             colorbar_label=r"Mass [$M_{Jup}$]",
             qmax=1,
             fqpm_angle = fqpm_rot_angle_deg,
-            fqpm_width=fqpm_width
+            fqpm_width=fqpm_width,
+            pixel2arcsec=self.pixel2arcsec
         )
         # 4. Temperature
         #plt.subplot(2, 4, 4)
@@ -2995,7 +2999,8 @@ class JFits:
             colorbar_label=r"Temperature [K]",
             fqpm_angle = fqpm_rot_angle_deg,
             qmax=1,
-            fqpm_width=fqpm_width
+            fqpm_width=fqpm_width,
+            pixel2arcsec=self.pixel2arcsec
         )
     
         # --------------------- #
@@ -3014,6 +3019,7 @@ class JFits:
             colorbar_shrink=0.7,
             vmax=1,
             vmin=0,
+            pixel2arcsec=self.pixel2arcsec
             #fqpm_angle = fqpm_rot_angle_deg,
             #fqpm_width=fqpm_width
         )
@@ -3032,7 +3038,7 @@ class JFits:
                 r, cc1D,
                 label=f"{comp_q:.1%} completeness", color=cc_cmap(i/len(completeness)),
                 distance_pc=distance_pc if i == 0 else None,
-                contrast_scale=stellar_flux_jy if i == 0 else None
+                contrast_scale=stellar_flux_jy if i == 0 else None,
             )
         plt.legend()
         xmin, xmax = np.nanmin(r), np.nanmax(r)
@@ -3106,11 +3112,7 @@ class JFits:
         plt.xlabel("Separation [arcsec]")
 
         current_ax_pos = plt.gca().get_position()
-        plt.gca().set_position([current_ax_pos.x0, current_ax_pos.y0, ax_pos.width, ax_pos.height])
-
-    
-    
-    
+        plt.gca().set_position([current_ax_pos.x0, current_ax_pos.y0, ax_pos.width, ax_pos.height])    
     
     
         circle_inner = circle_inner * distance_pc if circle_inner is not None else None
@@ -3138,7 +3140,8 @@ class JFits:
             colorbar_label="SNR",
             distance_pc=distance_pc,
             fqpm_angle = fqpm_rot_angle_deg,
-            fqpm_width=fqpm_width
+            fqpm_width=fqpm_width,
+            pixel2arcsec=self.pixel2arcsec
         )
         #plt.subplot(2, 4, 6)
         plt.subplot(gs[1, 1])
@@ -3155,6 +3158,7 @@ class JFits:
             log_scale=True,
             qmax=1,
             distance_pc=distance_pc,
+            pixel2arcsec=self.pixel2arcsec
             #fqpm_angle = fqpm_rot_angle_deg,
             #fqpm_width=fqpm_width
         )
@@ -3172,6 +3176,7 @@ class JFits:
             log_scale=True,
             qmax=1,
             distance_pc=distance_pc,
+            pixel2arcsec=self.pixel2arcsec
             #fqpm_angle = fqpm_rot_angle_deg,
             #fqpm_width=fqpm_width
         )
@@ -3188,6 +3193,7 @@ class JFits:
             log_scale=True,
             qmax=1,
             distance_pc=distance_pc,
+            pixel2arcsec=self.pixel2arcsec
             #fqpm_angle = fqpm_rot_angle_deg,
             #fqpm_width=fqpm_width
         )
