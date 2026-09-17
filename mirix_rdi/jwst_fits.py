@@ -1538,8 +1538,11 @@ class JFits:
         Uncertainties are propagated by taking the quadrature sum of
         uncertainties divided by the number of JFits.
         """
-        return sum(jfits_list) / len(jfits_list)
-    
+        out = sum(jfits_list) / len(jfits_list)
+        # update exposure time to the sum of exposure times
+        out.hdul[0].header['EFFEXPTM'] = np.sum([jf.hdul[0].header['EFFEXPTM'] for jf in jfits_list])
+        return out
+
     @staticmethod
     def median(jfits_list: list["JFits"]) -> "JFits":
         """
@@ -1565,6 +1568,8 @@ class JFits:
                 
         # replace data by median
         out.data = np.median([jf.data for jf in jfits_list], axis=0)
+        # update exposure time to the sum of exposure times
+        out.hdul[0].header['EFFEXPTM'] = np.sum([jf.hdul[0].header['EFFEXPTM'] for jf in jfits_list])
         return out
     
     @staticmethod

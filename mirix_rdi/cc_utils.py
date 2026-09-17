@@ -2,7 +2,7 @@
 import numpy as np
 import matplotlib.pyplot as plt
 from scipy.optimize import curve_fit
-
+import copy
 
 class DetlimShaper:
 
@@ -13,9 +13,10 @@ class DetlimShaper:
         stellar_flux: float,
         exposure_time: float
     ):
-        valid_mask = r>0
-        r = r[valid_mask]
-        detlim = detlim[valid_mask]
+        assert np.all(r >= 0), "All separation values must be non negative."
+        invalid_mask = r == 0
+        r = copy.deepcopy(r)
+        r[invalid_mask] = np.nanmin(r[~invalid_mask]) * 0.5
 
         self._logr = np.log(r)
         self._logdetlim = np.log(detlim)
@@ -175,8 +176,7 @@ class DetlimShaper:
         plt.title("Extrapolated Detection Limit")
         plt.legend()
         plt.tight_layout()
-        pdejdne
-
+        plt.show()
 
 
         
