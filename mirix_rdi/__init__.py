@@ -45,3 +45,6 @@ from .snr_utils import get_alignment_transmission_map
 
 # 10. Grid
 from .rgrid import RGrid, plot_image2d, plot_north_east, plot_radial_profile
+
+# 11. Contrast curve utils
+from .cc_utils import extrapolate_detlim

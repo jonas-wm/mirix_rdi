@@ -1548,6 +1548,7 @@ class JFits:
         
         For this, takes the mean and propagates as for the mean, an proceeds to mulitply
         every uncertainty by sqrt(pi/2) to account for the median vs mean difference.
+
         """
         out = JFits.mean(jfits_list)
         # correct propagation for errors

@@ -497,6 +497,7 @@ class RGrid:
             'rainbow', 'jet', 'turbo', 'nipy_spectral', # non uniform, not recommended
             "snr[5,0.75]", "snr[10,0.8]", "snr[3,0.5]" # custom SNR colormaps with discontinuity (put any two numbers you want)
         ] = 'cividis',
+        alpha:float = 1.0,
         colorbar_shrink:float = 1.0,
         colorbar_pad:float = 0.02,
         symmetric_colorbar:bool = False,
@@ -539,6 +540,8 @@ class RGrid:
             Defaults to None.
         colormap: str, optional
             Colormap to use for the plot. Defaults to 'cividis'. Use 'hsv' for phase maps. Use 'bwr' for difference maps.
+        alpha: float, optional
+            Alpha value for the colormap. Defaults to 1.0 (no transparency).
         colorbar_shrink: float, optional
             Shrink factor for the colorbar. Defaults to 1.0 (no shrink).
         colorbar_pad: float, optional
@@ -664,7 +667,7 @@ class RGrid:
 
         mesh = plt.pcolormesh(
             self.x, self.y, Z, shading='auto',
-            cmap=colormap, norm=norm
+            cmap=colormap, norm=norm, alpha=alpha
         )
         
         if colorbar_label is not None:
@@ -1054,6 +1057,7 @@ def plot_image2d(
         'rainbow', 'jet', 'turbo', 'nipy_spectral', # non uniform, not recommended
         "snr[5,0.75]", "snr[10,0.8]", "snr[3,0.5]" # custom SNR colormaps with discontinuity (put any two numbers you want)
     ] = 'cividis',
+    alpha:float = 1.0,
     colorbar_shrink:float = 1.0,
     colorbar_pad:float = 0.02,
     symmetric_colorbar:bool = False,
@@ -1098,6 +1102,8 @@ def plot_image2d(
         Defaults to None.
     colormap: str, optional
         Colormap to use for the plot. Defaults to 'cividis'. Use 'hsv' for phase maps. Use 'bwr' for difference maps.
+    alpha: float, optional
+        Alpha value for the colormap. Defaults to 1.0 (no transparency).
     colorbar_shrink: float, optional
         Shrink factor for the colorbar. Defaults to 1.0 (no shrink).
     colorbar_pad: float, optional
@@ -1148,6 +1154,7 @@ def plot_image2d(
         symlog_threshold=symlog_threshold,
         colorbar_label=colorbar_label,
         colormap=colormap,
+        alpha=alpha,
         colorbar_shrink=colorbar_shrink,
         colorbar_pad=colorbar_pad,
         symmetric_colorbar=symmetric_colorbar,
