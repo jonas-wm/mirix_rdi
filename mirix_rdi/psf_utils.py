@@ -142,7 +142,7 @@ def get_psf_nrc(
     Parameters
     ----------
     filter : str
-        NIRCam filter (e.g., F200W, F400W, etc.). This fixes the type of image (coronagraphic or not).
+        NIRCam filter (e.g., F200W, F444W, etc.). This fixes the type of image (coronagraphic or not).
     detector : str
         NIRCam detector (e.g., "NRCA1", "NRCB2", etc.).
     coronagraphic_mask : str, optional

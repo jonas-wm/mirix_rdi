@@ -62,7 +62,7 @@ class JFits:
             del self.hdul["GROUP"] # let's not use this for now
         
         self.miri_coronagraph_centers = {
-            "F1065C": [ 120.25, 112.03], # x, y relative to bottom left
+            "F1065C": [120.25, 112.03], # x, y relative to bottom left
             "F1140C": [119.77, 112.16], # x, y relative to bottom left
             "F1550C": [119.71, 113.28], # x, y relative to bottom left
         }
@@ -72,6 +72,8 @@ class JFits:
 
         # find the target (before cropping and shifting moves it around)
         to = self.target_offset # call the getter
+        if self.is_miri_coronagraphy:
+            self.target_offset = self.miri_coronagraph_centers[self.filter.upper()] * self.pixel2arcsec
 
     def __eq__(self, other) -> bool:
         """
@@ -582,7 +584,6 @@ class JFits:
         Returns the offset of the target from the center of the image, in arcseconds.
         This already includes any potential dithering. This value is updated whenever
         the "shift" method is called.
-
         """
         if hasattr(self, "_target_offset"):
             return self._target_offset
@@ -1029,11 +1030,8 @@ class JFits:
 
         if self.is_miri_coronagraphy:
             # shift by the known offset of the coronagraph center
-            dx, dy = -self.miri_coronagraph_centers[self.filter.upper()]
+            dx, dy = -self.target_offset / self.pixel2arcsec
             self.shift(dx, dy, no_subpix=no_subpix)
-            applied_dx, applied_dy = (dx, dy) if not no_subpix else (int(np.round(dx)), int(np.round(dy)))
-            # replace dictionnary so that center can't be applied twice
-            self.miri_coronagraph_centers[self.filter.upper()] = np.array([dx, dy]) - np.array([applied_dx, applied_dy])
             return
         
         from .fft_utils import find_star_position

@@ -326,8 +326,8 @@ def get_pca_transmission_map(
     rgrid = RGrid.from_image(companion_psf, pixel2arcsec=1)
     dxx, dyy = rgrid.xx, rgrid.yy # centered coordinates, both shape (ny, nx)
     # to each pixel, assign the shift that will move the companion PSF to that pixel
-    dxx = dxx + dx
-    dyy = dyy + dy # integers now!
+    dxx = dxx - dx
+    dyy = dyy - dy # integers now!
 
     # 4. Compute the transmission map
     transmission_map = np.zeros_like(companion_psf)
