@@ -149,8 +149,6 @@ def get_psf_nrc(
         NIRCam coronagraphic mask (e.g., "MASK210R", "MASK335R", etc.). Default is None (no coronagraphic mask).
     pupil : str, optional
         NIRCam pupil.
-    channel : str, optional
-        NIRCam channel.
     x_offset_arcsec, y_offset_arcsec : float
         Offset in arcseconds. Overriden with pixel offsets if provided.
     x_offset_pixels, y_offset_pixels : float, optional

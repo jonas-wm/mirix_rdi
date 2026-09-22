@@ -24,6 +24,7 @@ import oplanet
 
 from .rdi_utils import apply_brdi, apply_mrdi, apply_wrdi
 from .pca_utils import apply_pca
+from .cc_utils import extrapolate_detlim
 
 
 class JFits:
@@ -1759,9 +1760,9 @@ class JFits:
         """
         Check wether the target name matches the given name.
         """
-        if name.lower().replace("-", "").replace(" ", "") in [
-            self._target.lower().replace("-", "").replace(" ", ""),
-            self.target.lower().replace("-", "").replace(" ", "")
+        if name.lower().replace("-", "").replace(" ", "").replace("_", "") in [
+            self._target.lower().replace("-", "").replace(" ", "").replace("_", ""),
+            self.target.lower().replace("-", "").replace(" ", "").replace("_", "")
         ]:
             return True
         return oplanet.is_star_alias(self._target, name)
@@ -2616,13 +2617,14 @@ class JFits:
         # 2. Inversion stuff
         align2north: bool = True,
         distance_pc = None,
-        inv_model: str = "hades",
+        inv_model: str = "hades,atmo",
         age_myr: float = None,
         metallicity: float = 0,
         # 3. Curves
         completeness = [0.50, 0.75, 0.90],
         # 4. Header Stuff
         stellar_flux_jy: float = None,
+        bkg_level_jy: float = 0,
         # 5. Saving
         save_to: str = None
     ):
@@ -2665,6 +2667,8 @@ class JFits:
         stellar_flux_jy : float, optional
             The stellar flux in Jy. If not provided, it will be retrieved automatically from Vizier, but you should prefer
             on sky measurements if available.
+        bkg_level_jy : float, optional
+            The background level in Jy. If not provided, it will be set to 0.
         save_to : str, optional
             If provided, saves the resulting `JFits` object to the given path.
             If the path is a folder, the filename is automatically chosen.
@@ -2747,6 +2751,7 @@ class JFits:
             sss_map = get_small_sample_correction_map(
                 jf_residuals.data, N_sigmas=detlim_nsigmas, npix_per_element=npix_per_element
             )
+            detlim_map_raw = detlim_map.copy()
             detlim_map *= sss_map
 
             # 5. Rescale by misalignement attenuation
@@ -2791,6 +2796,7 @@ class JFits:
                     stellar_flux_jy = np.nan
         self.hdul[0].header["STFLUXJY"] = stellar_flux_jy
         self.hdul[0].header["FLUX_SRC"] = "VIZIER" if flux_is_from_vizier else "MEASURED"
+        self.hdul[0].header["BKGLVLJY"] = bkg_level_jy
 
         # 9. Add 1D detection limits
         with Task("Computing 1D detection limits..."):
@@ -2820,6 +2826,9 @@ class JFits:
             )
             jf_residuals.add_step(
                 "LIM_JY", detlim_map_corrected, header={"BUNIT": "Jy", "NSIGMAS": detlim_nsigmas, "DESC": "Nsigma detection limit map in flux."}
+            )
+            jf_residuals.add_step(
+                "LIM_RAW", detlim_map_raw, header={"BUNIT": "Jy", "NSIGMAS": detlim_nsigmas, "DESC": "Nsigma detection limit map in flux, before small sample statistics and transmission correction."}
             )
             # c. Masses
             jf_residuals.add_step(
@@ -2856,11 +2865,12 @@ class JFits:
                 "DET1D_K", np.array(detlim_temp1D), header={"BUNIT": "K", "AGE_MYR": age_myr, "DIST_PC": distance_pc, "MET_DEX": metallicity, "MODEL": inv_model, "NSIGMAS": detlim_nsigmas, "DESC": "1D detection limit curves in temperature for the given completeness levels."}
             )
 
-        for ext in ["SNR", "FLUX_JY", "LIM_JY", "MASS_MJ", "LIM_MJUP", "TEMP_K", "LIM_K"]:
+        for ext in ["SNR", "FLUX_JY", "LIM_JY", "MASS_MJ", "LIM_MJUP", "TEMP_K", "LIM_K", "LIM_RAW"]:
             jf_residuals.hdul[ext].header["NORTH_UP"] = align2north
             if align2north:
                 jf_residuals._set_data(ext, jf_residuals.align2north(jf_residuals.hdul[ext].data))
 
+        self.hdul[0].header["ANALYZED"] = True
 
         if save_to is not None:
             if os.path.isdir(save_to):
@@ -3219,4 +3229,241 @@ class JFits:
     
     
         plt.show()
-                
+
+
+    # --------------------------- #
+    # !-- Analysis Properties --! #
+    # --------------------------- # 
+
+    @property
+    def has_analysis(self) -> bool:
+        """
+        Returns True if the `JFits` object has been analyzed with `analyse()`.
+        """
+        return self.hdul[0].header.get("ANALYZED", False)
+
+    def assert_analysis(self):
+        """
+        Raises an error if the `JFits` object has not been analyzed with `analyse()`.
+        """
+        if not self.has_analysis:
+            raise ValueError("The JFits object has not been analyzed. Please call `analyse()` first (but only if the current `JFits` object corresponds to residuals).")
+
+    @property
+    def residuals(self) -> np.ndarray:
+        """
+        Returns the residuals of the `JFits` object.
+        """
+        return self.data
+
+    @property
+    def snr_map(self) -> np.ndarray:
+        """
+        Returns the SNR map extracted from the residuals.
+        """
+        self.assert_analysis()
+        return self.hdul["SNR"].data
+
+    @property
+    def flux_map(self) -> np.ndarray:
+        """
+        Returns the flux map extracted from the residuals.
+        """
+        self.assert_analysis()
+        return self.hdul["FLUX_JY"].data
+
+    @property
+    def detlim_map_jy(self) -> np.ndarray:
+        """
+        Returns the detection limit map extracted from the residuals, in Jy.
+        """
+        self.assert_analysis()
+        return self.hdul["LIM_JY"].data
+
+    @property
+    def detlim_map_raw(self) -> np.ndarray:
+        """
+        Returns the detection limit map extracted from the residuals, before small sample statistics and transmission correction, in Jy.
+        Use this when extrapolating contrast curves, then apply corrections again.
+        """
+        self.assert_analysis()
+        return self.hdul["LIM_RAW"].data
+
+    @property
+    def mass_map(self) -> np.ndarray:
+        """
+        Returns the mass map extracted from the residuals, in Mjup.
+        """
+        self.assert_analysis()
+        return self.hdul["MASS_MJ"].data
+
+    @property
+    def detlim_map_mjup(self) -> np.ndarray:
+        """
+        Returns the detection limit map extracted from the residuals, in Mjup.
+        """
+        self.assert_analysis()
+        return self.hdul["LIM_MJUP"].data
+
+    @property
+    def temp_map(self) -> np.ndarray:
+        """
+        Returns the temperature map extracted from the residuals, in K.
+        """
+        self.assert_analysis()
+        return self.hdul["TEMP_K"].data
+
+    @property
+    def detlim_map_k(self) -> np.ndarray:
+        """
+        Returns the detection limit map extracted from the residuals, in K.
+        """
+        self.assert_analysis()
+        return self.hdul["LIM_K"].data
+
+    @property
+    def transmission_map(self) -> np.ndarray:
+        """
+        Returns the transmission map extracted from the residuals.
+        """
+        self.assert_analysis()
+        return self.hdul["TR_MAP"].data
+
+    @property
+    def sss_map(self) -> np.ndarray:
+        """
+        Returns the small sample statistics correction map extracted from the residuals.
+        """
+        self.assert_analysis()
+        return self.hdul["SSS_MAP"].data
+
+    @property
+    def detlim_1D_sep_arcsec(self) -> np.ndarray:
+        """
+        Returns the separations in arcseconds for the 1D detection limit curves extracted from the residuals.
+        """
+        self.assert_analysis()
+        return self.hdul["SEPARCSEC"].data
+
+    @property
+    def detlim_1D_jy(self) -> np.ndarray:
+        """
+        Returns the 1D detection limit curves extracted from the residuals, in Jy.
+        """
+        self.assert_analysis()
+        return self.hdul["DET1D_JY"].data
+
+    @property
+    def detlim_1D_mjup(self) -> np.ndarray:
+        """
+        Returns the 1D detection limit curves extracted from the residuals, in Mjup.
+        """
+        self.assert_analysis()
+        return self.hdul["DET1D_MJ"].data
+
+    @property
+    def detlim_1D_k(self) -> np.ndarray:
+        """
+        Returns the 1D detection limit curves extracted from the residuals, in K.
+        """
+        self.assert_analysis()
+        return self.hdul["DET1D_K"].data
+
+    @property
+    def detlim_1D_completeness(self) -> np.ndarray:
+        """
+        Returns the completeness levels for the 1D detection limit curves extracted from the residuals.
+        """
+        self.assert_analysis()
+        return self.hdul["DET_COMP"].data
+
+    @property
+    def stellar_flux_jy(self) -> float:
+        """
+        Returns the stellar flux in Jy used for the analysis.
+        """
+        self.assert_analysis()
+        return self.hdul[0].header["STFLUXJY"]
+
+    @property
+    def bkg_level_jy(self) -> float:
+        """
+        Returns the background level in Jy used for the analysis.
+        """
+        self.assert_analysis()
+        return self.hdul[0].header["BKGLVLJY"]
+
+    def extrapolate(
+        self,
+        stellar_flux_jy: float = None,
+        exposure_time_s: float = 3600,
+        filter: str = None,
+        background_level_jy: float = None,
+        show: bool = False
+    ):
+        """
+        Extracts 2D detection limits from the residuals and extrapolates them
+        to a different observation, defined by a stellar flux, and exposure time,
+        a filter, a background level.
+
+        Parameters
+        ----------
+        stellar_flux_jy : float, optional
+            The stellar flux in Jy in the new filter. If not provided, it will be retrieved
+            automatically from Vizier.
+        exposure_time_s : float, optional
+            The exposure time in seconds for the new observation. Defaults to 3600s (1h).
+        filter : str, optional
+            The filter to use for the new observation. If not provided, the current filter
+            will be used.
+        background_level_jy : float, optional
+            The background level in Jy for the new observation. If not provided, it will be
+            ignored.
+        return1d : bool, optional
+            Wether to collapse the 2D detection limits to 1D curves. Defaults to True.
+        show : bool, optional
+            Wether to show the extrapolation process in a plot. Defaults to False.
+
+        Notes
+        -----
+        The resulting curve does not include small sample statistics or any kind of transmission correction.
+        This is up to the user to apply those corrections if needed.
+
+        The extrapolation works as follows. It is assumed that the detection limits can
+        be split into two regions. A photon noise dominated (flat) background and a 
+        speckle (or sometihng else but proportional to flux instead of sqrt(flux)) dominated
+        region. The transition between the two is found automatically. 
+
+        The stellar flux dictates the speckle dominated region, which scales linearly with the
+        stellar flux.
+
+        The exposure time dictates the background dominated region, which scales with the square
+        root of the exposure time (higher exposure time, lower background noise).
+
+        The filter dictates two things: the extent of the speckle dominated region (which scales
+        with the wavelength) and the photon noise level in the background limited region (as the 
+        filter width sets the number of electrons, and the square root of that set the photon noise).
+        Finally, the narrower PSF leads to a more concetrated flux, and hence a higher flux per pixel.
+
+        The background level dictates the photon noise level in the background limited region, which
+        scales with the square root of the background level.
+        """
+        # 1. Extract the 2D detection limits
+        detlim_map = self.detlim_map_raw
+        rgrid = RGrid.from_image(detlim_map, pixel2arcsec=self.pixel2arcsec)
+        rr = rgrid.rr
+
+        # 2. Extrapolate to the new observation
+        rr, detlim_map_extrapolated = extrapolate_detlim(
+            rr, detlim_map,
+            input_filter=self.filter,
+            input_stellar_flux=self.stellar_flux_jy,
+            input_exposure_time=self.exposure_time_s,
+            input_background_level=self.bkg_level_jy,
+            output_filter=filter,
+            output_stellar_flux=stellar_flux_jy,
+            output_exposure_time=exposure_time_s,
+            output_background_level=background_level_jy,
+            show=show
+        )
+
