@@ -24,7 +24,7 @@ import oplanet
 
 from .rdi_utils import apply_brdi, apply_mrdi, apply_wrdi
 from .pca_utils import apply_pca
-from .cc_utils import extrapolate_detlim
+from .cc_utils_old import extrapolate_detlim
 
 
 class JFits:
@@ -3392,78 +3392,4 @@ class JFits:
         """
         self.assert_analysis()
         return self.hdul[0].header["BKGLVLJY"]
-
-    def extrapolate(
-        self,
-        stellar_flux_jy: float = None,
-        exposure_time_s: float = 3600,
-        filter: str = None,
-        background_level_jy: float = None,
-        show: bool = False
-    ):
-        """
-        Extracts 2D detection limits from the residuals and extrapolates them
-        to a different observation, defined by a stellar flux, and exposure time,
-        a filter, a background level.
-
-        Parameters
-        ----------
-        stellar_flux_jy : float, optional
-            The stellar flux in Jy in the new filter. If not provided, it will be retrieved
-            automatically from Vizier.
-        exposure_time_s : float, optional
-            The exposure time in seconds for the new observation. Defaults to 3600s (1h).
-        filter : str, optional
-            The filter to use for the new observation. If not provided, the current filter
-            will be used.
-        background_level_jy : float, optional
-            The background level in Jy for the new observation. If not provided, it will be
-            ignored.
-        return1d : bool, optional
-            Wether to collapse the 2D detection limits to 1D curves. Defaults to True.
-        show : bool, optional
-            Wether to show the extrapolation process in a plot. Defaults to False.
-
-        Notes
-        -----
-        The resulting curve does not include small sample statistics or any kind of transmission correction.
-        This is up to the user to apply those corrections if needed.
-
-        The extrapolation works as follows. It is assumed that the detection limits can
-        be split into two regions. A photon noise dominated (flat) background and a 
-        speckle (or sometihng else but proportional to flux instead of sqrt(flux)) dominated
-        region. The transition between the two is found automatically. 
-
-        The stellar flux dictates the speckle dominated region, which scales linearly with the
-        stellar flux.
-
-        The exposure time dictates the background dominated region, which scales with the square
-        root of the exposure time (higher exposure time, lower background noise).
-
-        The filter dictates two things: the extent of the speckle dominated region (which scales
-        with the wavelength) and the photon noise level in the background limited region (as the 
-        filter width sets the number of electrons, and the square root of that set the photon noise).
-        Finally, the narrower PSF leads to a more concetrated flux, and hence a higher flux per pixel.
-
-        The background level dictates the photon noise level in the background limited region, which
-        scales with the square root of the background level.
-        """
-        # 1. Extract the 2D detection limits
-        detlim_map = self.detlim_map_raw
-        rgrid = RGrid.from_image(detlim_map, pixel2arcsec=self.pixel2arcsec)
-        rr = rgrid.rr
-
-        # 2. Extrapolate to the new observation
-        rr, detlim_map_extrapolated = extrapolate_detlim(
-            rr, detlim_map,
-            input_filter=self.filter,
-            input_stellar_flux=self.stellar_flux_jy,
-            input_exposure_time=self.exposure_time_s,
-            input_background_level=self.bkg_level_jy,
-            output_filter=filter,
-            output_stellar_flux=stellar_flux_jy,
-            output_exposure_time=exposure_time_s,
-            output_background_level=background_level_jy,
-            show=show
-        )
 
