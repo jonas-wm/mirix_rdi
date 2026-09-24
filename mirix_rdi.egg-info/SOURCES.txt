@@ -5,6 +5,7 @@ mirix_rdi/__init__.py
 mirix_rdi/bkgobj_utils.py
 mirix_rdi/bkgsub_utils.py
 mirix_rdi/cc_utils.py
+mirix_rdi/cc_utils_old.py
 mirix_rdi/conversion_utils.py
 mirix_rdi/decorators.py
 mirix_rdi/fft_utils.py

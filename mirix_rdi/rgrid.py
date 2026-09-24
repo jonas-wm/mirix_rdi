@@ -395,6 +395,8 @@ class RGrid:
         x_max:float = None,
         y_min:float = None,
         y_max:float = None,
+        x_offset:float = 0,
+        y_offset:float = 0
     ):
         """
         Returns a boolean mask of the grid, with True values where the conditions on `r, t, x, y` are satisfied.
@@ -418,6 +420,10 @@ class RGrid:
             Minimum y coordinate, by default None (no minimum).
         y_max : float, optional
             Maximum y coordinate, by default None (no maximum).
+        x_offset : float, optional
+            Offset to apply to the x coordinates, by default 0.
+        y_offset : float, optional
+            Offset to apply to the y coordinates, by default 0.
         
         Notes
         -----
@@ -426,23 +432,29 @@ class RGrid:
         The angle theta should be in (-pi, pi], as these are the values
         returns by `atan2`.
         """
+        # Apply offsets to the coordinates
+        xx = self.xx - x_offset
+        yy = self.yy - y_offset
+        rr = np.sqrt(xx**2 + yy**2)
+        tt = np.arctan2(yy, xx)
+
         mask = self.ones().astype(bool)
         if r_min is not None:
-            mask = mask & (self.rr >= r_min)
+            mask = mask & (rr >= r_min)
         if r_max is not None:
-            mask = mask & (self.rr < r_max)
+            mask = mask & (rr < r_max)
         if t_min is not None:
-            mask = mask & (self.tt >= t_min)
+            mask = mask & (tt >= t_min)
         if t_max is not None:
-            mask = mask & (self.tt < t_max)
+            mask = mask & (tt < t_max)
         if x_min is not None:
-            mask = mask & (self.xx >= x_min)
+            mask = mask & (xx >= x_min)
         if x_max is not None:
-            mask = mask & (self.xx < x_max)
+            mask = mask & (xx < x_max)
         if y_min is not None:
-            mask = mask & (self.yy >= y_min)
+            mask = mask & (yy >= y_min)
         if y_max is not None:
-            mask = mask & (self.yy < y_max)
+            mask = mask & (yy < y_max)
         return mask
 
     def mask_list(
