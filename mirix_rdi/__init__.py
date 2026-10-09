@@ -44,7 +44,7 @@ from .snr_utils import get_morphology, get_badpix_morphology
 from .snr_utils import get_alignment_transmission_map
 
 # 10. Grid
-from .rgrid import RGrid, plot_image2d, plot_north_east, plot_radial_profile
+from .rgrid import RGrid, plot_image2d, plot_north_east, plot_radial_profile, make_gif
 
 # 11. Contrast curve utils
 from .cc_utils import extrapolate_detlim
