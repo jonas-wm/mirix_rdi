@@ -1113,6 +1113,7 @@ def make_gif(
     plot_function: callable,
     fps=5,
     save_to: str = None,
+    show: bool = False,
     display_in_notebook: bool = False
 ):
     """
@@ -1158,7 +1159,13 @@ def make_gif(
         with Task(f"Saving to {cstr(save_to):b}"):
             animation.save(save_to, writer='pillow', fps=fps)
 
+    if show:
+        with Task("Showing"):
+            plt.show()
+
     if display_in_notebook:
         with Task("Displaying in notebook"):
             from IPython.display import display, HTML
             display(HTML(animation.to_jshtml()))
+
+    plt.close(fig)
