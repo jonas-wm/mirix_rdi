@@ -72,9 +72,13 @@ class JFits:
             self.miri_coronagraph_centers[key] = np.array(self.miri_coronagraph_centers[key]) - self.image_center
 
         # find the target (before cropping and shifting moves it around)
-        to = self.target_offset # call the getter
-        if self.is_miri_coronagraphy:
-            self.target_offset = self.miri_coronagraph_centers[self.filter.upper()] * self.pixel2arcsec
+        try:
+            to = self.target_offset # call the getter
+            if self.is_miri_coronagraphy:
+                self.target_offset = self.miri_coronagraph_centers[self.filter.upper()] * self.pixel2arcsec
+        except ValueError:
+            pass # if WCS has not been consturcted by the pipelin yet
+
 
     def __eq__(self, other) -> bool:
         """

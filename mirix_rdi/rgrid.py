@@ -1,5 +1,8 @@
 
 
+from networkx import display
+from networkx import display
+from matplotlib import animation
 import numpy as np
 from typing import Literal
 
@@ -8,7 +11,7 @@ import matplotlib.pyplot as plt
 from oakley import *
 from matplotlib.colors import LogNorm, SymLogNorm, Normalize as Norm
 from matplotlib.animation import FuncAnimation
-
+import os
     
 from astropy.wcs import WCS
 from astropy.coordinates import SkyCoord
@@ -928,125 +931,7 @@ class RGrid:
             plt.sca(ax1)  # set back the current axis to the original one, in case the user wants to plot something else on it after
             #pos = ax1.get_position()
             #ax1.set_position([pos.x0, pos.y0, pos.width, pos.height*0.8])
-
-    def make_gif(
-        self,
-
-        # 1. Data
-        image_sequence:list[np.ndarray],
-
-        # 2. GIF parameters
-        fig:plt.Figure,
-        filename:str = 'animation.gif',
-        frame_to_title:callable = lambda i: f"Frame n°{i}",
-        fps:int = 10,
-
-        # 3. Plot parameters (as in `plot_image2d`)
-        qmin:float = 0.001,
-        qmax:float = None,
-        vmin:float = None,
-        vmax:float = None,
-        log_scale:bool = None,
-        pixel2arcsec: float = 0.11,
-        colorbar_label:str = 'Flux [Jy/pixel]',
-        symetric_colorbar:bool = False,
-        colormap:Literal['viridis', 'plasma', 'inferno', 'magma', 'cividis', 'bwr', 'hsv'] = 'cividis'
-    ):
-        """
-        Creates and saves a GIF from a sequence of 2D images.
-        
-        Parameters
-        ----------
-        image_sequence : list[np.ndarray]
-            List of 2D arrays representing the images.
-        fig : plt.Figure
-            Matplotlib figure to use for the animation.
-        filename : str, optional
-            Filename to save the GIF, by default 'animation.gif'.
-        frame_to_title : callable[[int], str], optional
-            Function that takes the frame index and returns the title for that frame, by default a function that returns "Frame n°{i}".
-        fps : int, optional
-            Frames per second for the GIF, by default 10.
-        
-        Notes
-        -----
-        Other plotting parameters are the same as for `plot_image2d`.
-        """
-    
-        
-        with Message(f"Preparing animation for {cstr(image_sequence.shape[0]):c} frames..."):
-            # 1. Initialize the figure
-            ax = fig.gca()
-
-            X, Y = self.xx, self.yy
-            Z = image_sequence
-
-            # if qmin is set but not qmax, assume symmetric quantiles
-            qmax = (1 - qmin) if qmax is None else qmax
-            
-            vmin = np.nanquantile(Z, qmin) if vmin is None else vmin
-            vmax = np.nanquantile(Z, qmax) if vmax is None else vmax
-
-            if symetric_colorbar:
-                abs_max = max(abs(vmin), abs(vmax))
-                vmin, vmax = -abs_max, abs_max
-            
-            if log_scale is None:
-                # if there is data below 0, no logscale
-                if vmin <= 0:
-                    log_scale = False
-                    
-                # if max value is far far greater than min value, logscale
-                elif vmax / vmin > 1e3:
-                    log_scale = True
-                else:
-                    log_scale = False
-            else:
-                vmin = np.abs(vmin) if log_scale else vmin
-                vmax = np.abs(vmax) if log_scale else vmax
-            
-            Z = image_sequence[0]
-            # 4. Plot the mesh and kep it for the animation
-            if log_scale:
-                mesh = ax.pcolormesh(
-                    X, Y, Z, shading='auto', cmap=colormap, 
-                    norm = LogNorm(vmin=vmin, vmax=vmax, clip=True)
-                )
-            else:
-                mesh = ax.pcolormesh(
-                    X, Y, Z, shading='auto', cmap=colormap, 
-                    vmin=vmin, vmax=vmax
-                )
-            Message.print(f"Log scale set to: {cstr(log_scale):c}")
-            
-            # 5. Set the axis labels and colorbar
-            ax.set_xlabel(f"x [{self.unit}]")
-            ax.set_ylabel(f"y [{self.unit}]")
-            ax.set_aspect('equal', adjustable='box')
-            fig.colorbar(mesh, ax=ax, label=colorbar_label)  
-            
-            # 6. Set title and keep it for the animation  
-            title = ax.set_title(frame_to_title(0))
-            
-            # 7. Animation function
-            def animate(i):
-                Z = image_sequence[i]
-                mesh.set_array(Z.ravel())
-                title.set_text(frame_to_title(i))
-                return mesh, title # return updated artists for blitting
-            
-            # 8. Create the animation
-            anim = FuncAnimation(fig, animate, frames=len(image_sequence), interval=200, blit=True)
-            Message("Animation ready!", "#")
-        
-            # 9. Save as gif
-            with Task("Saving GIF..."):
-                anim.save(filename, writer='pillow', fps=fps)
-            
-            Message(f"GIF saved to {cstr(filename):g}", "#")
-            plt.close()
-        
-        
+      
 
 
 # ------------------ #
@@ -1221,3 +1106,59 @@ def plot_radial_profile(
         If provided, adds a twin x axis in au scale, by default None. Put the distance to the object here, in parsecs.
     """
     RGrid.plot_radial_profile(r_array, profile_array, contrast_scale=contrast_scale, distance_pc=distance_pc, **kwargs)
+
+
+def make_gif(
+    image_sequence: list[np.ndarray],
+    plot_function: callable,
+    fps=5,
+    save_to: str = None,
+    display_in_notebook: bool = False
+):
+    """
+    Parameters
+    ----------
+    image_sequence : list[np.ndarray]
+        List of 2D arrays representing the images (or any data to plot actually).
+    plot_function : callable
+        Function to make the plot. Should take as argument `image_sequence[i]` and
+        make the plot with it. Should plot on the current figure.
+    fps : int, optional
+        Frames per second for the gif. Defaults to 5.
+    save_to : str, optional
+        If provided, saves the gif to the specified path. Should end with .gif.
+    display_in_notebook : bool, optional
+        If True, displays the gif in the notebook. Defaults to False.
+        Outside of a Notebook, use plt.show().
+
+    Notes
+    -----
+    The gif is made on the current figure.    
+    """
+    assert callable(plot_function), "plot_function must be callable"
+    if save_to is not None:
+        assert save_to.endswith(".gif"), "save_to must end with .gif"
+        if os.path.dirname(save_to) != "":
+            assert os.path.isdir(os.path.dirname(save_to)), f"Directory {os.path.dirname(save_to)} does not exist"
+    assert len(image_sequence) > 0, "image_sequence must have at least one image / one data point"
+    interval = 1000 / fps  # milliseconds
+
+    # 1. Get the current figure if it exists
+    fig = plt.gcf()
+
+    def update(frame_index):
+        plt.clf() # clear the figure
+        data = image_sequence[frame_index]
+        plot_function(data)
+
+    # 2. Create the animation
+    animation = FuncAnimation(fig, update, frames=len(image_sequence), interval=interval, repeat=True, repeat_delay=interval*5)
+    
+    if save_to is not None:
+        with Task(f"Saving to {cstr(save_to):b}"):
+            animation.save(save_to, writer='pillow', fps=fps)
+
+    if display_in_notebook:
+        with Task("Displaying in notebook"):
+            from IPython.display import display, HTML
+            display(HTML(animation.to_jshtml()))
