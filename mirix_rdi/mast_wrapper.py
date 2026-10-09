@@ -7,7 +7,13 @@ from pathlib import Path
 from .jwst_fits import JFits
 from typing import Literal
 from .decorators import check_imports, check_paths
+from concurrent.futures import ThreadPoolExecutor, as_completed, ProcessPoolExecutor
+import copy
 
+
+# ------------- #
+# !-- Steps --! #
+# ------------- #
 
 
 def get_steps_dict(filters:str|list[str]) -> dict:
@@ -63,6 +69,48 @@ def get_steps_dict(filters:str|list[str]) -> dict:
     return steps
 
 
+# --------------- #
+# !-- Workers --! #
+# --------------- #
+
+def _process_detector1_file(args):
+    in_filepath, out_filepath, reprocess, uncal2rate_steps = args
+
+    if os.path.isfile(out_filepath) and not reprocess:
+        return
+
+    from jwst.pipeline import Detector1Pipeline
+
+    steps_local = copy.deepcopy(uncal2rate_steps)
+
+    if "lastgroup" in steps_local["ramp_fit"]:
+        if steps_local["ramp_fit"]["lastgroup"] is None:
+            del steps_local["ramp_fit"]["lastgroup"]
+        elif steps_local["ramp_fit"]["lastgroup"] < 0:
+            steps_local["ramp_fit"]["lastgroup"] = (
+                JFits(in_filepath, memmap=True).ngroups
+                + steps_local["ramp_fit"]["lastgroup"]
+            )
+
+            if steps_local["ramp_fit"]["lastgroup"] < 0:
+                steps_local["ramp_fit"]["lastgroup"] = 0
+
+    if (
+        "firstgroup" in steps_local["ramp_fit"] and "lastgroup" in steps_local["ramp_fit"]
+        and steps_local["ramp_fit"]["lastgroup"] < steps_local["ramp_fit"]["firstgroup"]
+    ):
+        steps_local["ramp_fit"]["lastgroup"] = steps_local["ramp_fit"]["firstgroup"]
+
+    Detector1Pipeline.call(
+        in_filepath,
+        save_results=True,
+        steps=steps_local,
+        output_dir=os.path.dirname(in_filepath),
+    )
+
+
+
+
 
 @check_imports("astroquery", "jwst")
 @check_paths("CRDS_PATH", "CRDS_SERVER_URL", check_existence=False)
@@ -77,7 +125,9 @@ def jwst_download(
     pipeline_folder: str = None,
     steps: dict = None,
     reprocess: bool = False,
-    query_filters: str|list[str] = None
+    query_filters: str|list[str] = None,
+    n_threads: int = 8,
+    n_cpus: int = 1
 ) -> list[str]:
     """
     Downloads the relevant JWST files from MAST for given proposal ID(s), filter(s) and target(s). 
@@ -113,6 +163,11 @@ def jwst_download(
         filter the results to the desired filter. This parameter allows you to specify the filter(s) that will
         be used for the MAST query, while the `filters` parameter will be used to filter the results. Defaults to None.
         Use when you want the FND filters (target acquisition for coronagraphy). For instance, `filters` = "FND"`, `query_filters` = "F1140C".
+    n_threads: int, optional
+        The number of threads to use for downloading the data. Defaults to 8. Don't put too much because at some point
+        MAST will start to complain and throttle.
+    n_cpus: int, optional
+        The number of CPUs to use for processing the data. Defaults to 1.
     """
 
     # 1. Check inputs
@@ -203,7 +258,7 @@ def jwst_download(
     # --------------------- #
 
     products = Observations.get_product_list(obs)
-    products.to_pandas().to_csv("all_products.csv", index=False)
+    #products.to_pandas().to_csv("all_products.csv", index=False)
     # filter out the products that correspond to the wrong filter
     products = products[
         [product["filters"].split(";")[0] in filters for product in products]
@@ -215,18 +270,38 @@ def jwst_download(
         productType="SCIENCE",
         productSubGroupDescription=_from.upper(),
     )
-    products.to_pandas().to_csv("filtered_products.csv", index=False)
+    #products.to_pandas().to_csv("filtered_products.csv", index=False)
     download_infos = []
     with Message(f"Downloading {len(products)} files"):
-        for i in ProgressBar(range(len(products)), size=len(products)):
-            product = products[i]
-            download = Observations.download_products(
-                product,
-                download_dir=mast_folder,
-                mrp_only=False,
-                cache=True
+        #for i in ProgressBar(range(len(products)), size=len(products)):
+        #    product = products[i]
+        #    download = Observations.download_products(
+        #        product,
+        #        download_dir=mast_folder,
+        #        mrp_only=False,
+        #        cache=True
+        #    )
+        #    download_infos.append(download)
+        def download_product(product):
+            try:
+                result = Observations.download_products(
+                    product,
+                    download_dir=mast_folder,
+                    mrp_only=False,
+                    cache=True
+                )
+                return result
+            except Exception as e:
+                Message(f"Error downloading product {product['obs_id']}:", "!").print(e)
+                return None
+
+        with ThreadPoolExecutor(max_workers=n_threads) as executor:
+            download_infos = list(
+                ProgressBar(executor.map(download_product, products), size=len(products))
             )
-            download_infos.append(download)
+            # remove None
+    download_infos = [download_info for download_info in download_infos if download_info is not None]
+
     
     filepaths = [
         download_info["Local Path"][0] for download_info in download_infos
@@ -254,26 +329,47 @@ def jwst_download(
         
             # 2. Process UNCAL to RATE and RATEINTS
             with Task(f"Pipeline {cstr(_from):b} to {cstr(_to):b}..."):
-                for in_filepath, out_filepath in ProgressBar(zip(filepaths, out_filepaths), size=len(filepaths)):
-                    if not os.path.isfile(out_filepath) or reprocess:
-                        from jwst.pipeline import Detector1Pipeline
-                        # get the number of groups in the header
-                        import copy
-                        steps_local = copy.deepcopy(uncal2rate_steps)
-                        if "lastgroup" in steps_local["ramp_fit"]:
-                            if steps_local["ramp_fit"]["lastgroup"] is None:
-                                del steps_local["ramp_fit"]["lastgroup"]
-                            else:
-                                if steps_local["ramp_fit"]["lastgroup"] < 0:
-                                    steps_local["ramp_fit"]["lastgroup"] = JFits(in_filepath, memmap=True).ngroups + steps_local["ramp_fit"]["lastgroup"]
-                   
-                        Message(f"Steps for {os.path.basename(in_filepath)}:").list(steps_local)
-                        Detector1Pipeline.call(
-                            in_filepath,
-                            save_results=True,
-                            steps=steps_local,
-                            output_dir=os.path.dirname(in_filepath)
+                #for in_filepath, out_filepath in ProgressBar(zip(filepaths, out_filepaths), size=len(filepaths)):
+                #    if not os.path.isfile(out_filepath) or reprocess:
+                #        from jwst.pipeline import Detector1Pipeline
+                #        # get the number of groups in the header
+                #        import copy
+                #        steps_local = copy.deepcopy(uncal2rate_steps)
+                #        if "lastgroup" in steps_local["ramp_fit"]:
+                #            if steps_local["ramp_fit"]["lastgroup"] is None:
+                #                del steps_local["ramp_fit"]["lastgroup"]
+                #            else:
+                #                if steps_local["ramp_fit"]["lastgroup"] < 0:
+                #                    steps_local["ramp_fit"]["lastgroup"] = JFits(in_filepath, memmap=True).ngroups + steps_local["ramp_fit"]["lastgroup"]
+                #                    if steps_local["ramp_fit"]["lastgroup"] < 0:
+                #                        steps_local["ramp_fit"]["lastgroup"] = 0
+                #        # make last group at last equal to first group
+                #        if "firstgroup" in steps_local["ramp_fit"] and "lastgroup" in steps_local["ramp_fit"]:
+                #            if steps_local["ramp_fit"]["lastgroup"] < steps_local["ramp_fit"]["firstgroup"]:
+                #                steps_local["ramp_fit"]["lastgroup"] = steps_local["ramp_fit"]["firstgroup"]
+                #        
+                #   
+                #        Message(f"Steps for {os.path.basename(in_filepath)}:").list(steps_local)
+                #        Detector1Pipeline.call(
+                #            in_filepath,
+                #            save_results=True,
+                #            steps=steps_local,
+                #            output_dir=os.path.dirname(in_filepath)
+                #        )
+                #filepaths = out_filepaths
+                tasks = [
+                    (in_filepath, out_filepath, reprocess, uncal2rate_steps)
+                    for in_filepath, out_filepath in zip(filepaths, out_filepaths)
+                ]
+
+                with ProcessPoolExecutor(max_workers=n_cpus) as executor:
+                    list(
+                        ProgressBar(
+                            executor.map(_process_detector1_file, tasks),
+                            size=len(tasks),
                         )
+                    )
+
                 filepaths = out_filepaths
 
             if "ints" in _to:

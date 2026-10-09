@@ -209,6 +209,7 @@ def get_noise_map(
 
     # 2. Count number of pixels in bins
     r, rp_count = get_radial_profile(np.where(target_mask | np.isnan(image_array2d), 0, 1), aggregate_func=np.sum, bin_size = 3, bin_subdivision=3)
+    r = np.concatenate([r[:1], r[:-1]+0.11])
     
     # 3. Get local noise estimate
     r, rp_std = get_radial_profile(np.where(target_mask, np.nan, image_array2d), aggregate_func=np.nanstd, bin_size = 3, bin_subdivision=3)

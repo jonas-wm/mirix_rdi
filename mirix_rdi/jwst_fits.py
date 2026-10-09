@@ -2617,7 +2617,7 @@ class JFits:
         # 2. Inversion stuff
         align2north: bool = True,
         distance_pc = None,
-        inv_model: str = "hades,atmo",
+        inv_model: str = "hades,bhac,atmo,sonora",
         age_myr: float = None,
         metallicity: float = 0,
         # 3. Curves
