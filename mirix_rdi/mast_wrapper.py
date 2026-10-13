@@ -9,7 +9,7 @@ from typing import Literal
 from .decorators import check_imports, check_paths
 from concurrent.futures import ThreadPoolExecutor, as_completed, ProcessPoolExecutor
 import copy
-
+import time
 
 # ------------- #
 # !-- Steps --! #
@@ -54,6 +54,7 @@ def get_steps_dict(filters:str|list[str]) -> dict:
             "skip": False,
             "firstgroup": 6,
             "lastgroup":None, # it supports negative values! (because my code handles it)
+            "satfrac": None # automatically override "lastgroup" to aim for a given saturation fraction => allows matching BFE
         },
         'gain_scale': {"skip": True},
         # 2. RATE to CAL
@@ -74,14 +75,31 @@ def get_steps_dict(filters:str|list[str]) -> dict:
 # --------------- #
 
 def _process_detector1_file(args):
-    in_filepath, out_filepath, reprocess, uncal2rate_steps = args
+    # 1. Gather the input arguemnts
+    in_filepath, out_filepath, reprocess, uncal2rate_steps, satfrac_dict = args
 
+    # 2. Check if the output file already exists
     if os.path.isfile(out_filepath) and not reprocess:
         return
 
+    # 3. Load what is needed
     from jwst.pipeline import Detector1Pipeline
-
     steps_local = copy.deepcopy(uncal2rate_steps)
+    jf = JFits(in_filepath, memmap=True) # data not loaded here
+
+    # 4. Override lastgroup if satfrac is specified
+    if satfrac_dict is not None:
+        # > a. Get the saturation fraction for this file using the UID
+        uid = jf.unique_observation_id
+        satfrac = None
+        target_satfrac = satfrac_dict["Target Saturation Fraction"]
+        for i, uid_ in enumerate(satfrac_dict["UID"]):
+            if uid_ == uid:
+                satfrac = satfrac_dict["Saturation fraction"][i]
+                new_ngroups = satfrac_dict["New number of groups"][i]
+                break
+        if new_ngroups is not None:
+            steps_local["ramp_fit"]["lastgroup"] = new_ngroups
 
     if "lastgroup" in steps_local["ramp_fit"]:
         if steps_local["ramp_fit"]["lastgroup"] is None:
@@ -92,8 +110,8 @@ def _process_detector1_file(args):
                 + steps_local["ramp_fit"]["lastgroup"]
             )
 
-            if steps_local["ramp_fit"]["lastgroup"] < 0:
-                steps_local["ramp_fit"]["lastgroup"] = 0
+            if steps_local["ramp_fit"]["lastgroup"] < 1:
+                steps_local["ramp_fit"]["lastgroup"] = 1
 
     if (
         "firstgroup" in steps_local["ramp_fit"] and "lastgroup" in steps_local["ramp_fit"]
@@ -326,8 +344,52 @@ def jwst_download(
                 ))
                 for filepath in filepaths
             ]
+
+            # 2. Collect Vizier photometry for targets if needed
+            if (target_satfrac := steps["ramp_fit"].get("satfrac", None)) is not None:
+                # Find all targets in the filepaths
+                with Task("Precomputing saturation fractions for targets..."):
+                    satfrac_dict = {
+                        "UID": [],
+                        "Target": [],
+                        "Saturation fraction": [],
+                        "Number of groups": [],
+                        "Integration time (s)": [],
+                        "New number of groups": [],
+                        "Target Saturation Fraction": []
+                    }
+                    for filepath in ProgressBar(filepaths):
+                        jf = JFits(filepath, memmap=True)
+                        try:
+                            satfrac = jf.get_saturation_fraction()
+                            satfrac_dict["UID"].append(jf.unique_observation_id)
+                            satfrac_dict["Target"].append(jf.target)
+                            satfrac_dict["Saturation fraction"].append(satfrac)
+                            satfrac_dict["Number of groups"].append(jf.ngroups)
+                            satfrac_dict["Integration time (s)"].append(jf.integration_time_s)
+                            satfrac_dict["Target Saturation Fraction"].append(target_satfrac)
+                            satfrac_dict["New number of groups"].append(jf.ngroups if satfrac is None else min(int(round(jf.ngroups * target_satfrac / satfrac)), jf.ngroups))
+                        except Exception as e:
+                            Message(f"Error computing saturation fraction for {jf.unique_observation_id} ({jf.target}):", "!").print(e)
+                            satfrac_dict["UID"].append(jf.unique_observation_id + " (error)")
+                            satfrac_dict["Target"].append(jf.target)
+                            satfrac_dict["Saturation fraction"].append(None)
+                            satfrac_dict["Number of groups"].append(jf.ngroups)
+                            satfrac_dict["Integration time (s)"].append(jf.integration_time_s)
+                            satfrac_dict["Target Saturation Fraction"].append(target_satfrac)
+                            satfrac_dict["New number of groups"].append(None)
+                       
+                    Message("Saturation fractions:").table(satfrac_dict)
+                    time.sleep(5) # wait a bit to let the user read the table
+            else:
+                satfrac_dict = None
+
+            if "satfrac" in steps["ramp_fit"]:
+                del steps["ramp_fit"]["satfrac"]
+                
+
         
-            # 2. Process UNCAL to RATE and RATEINTS
+            # 3. Process UNCAL to RATE and RATEINTS
             with Task(f"Pipeline {cstr(_from):b} to {cstr(_to):b}..."):
                 #for in_filepath, out_filepath in ProgressBar(zip(filepaths, out_filepaths), size=len(filepaths)):
                 #    if not os.path.isfile(out_filepath) or reprocess:
@@ -358,7 +420,7 @@ def jwst_download(
                 #        )
                 #filepaths = out_filepaths
                 tasks = [
-                    (in_filepath, out_filepath, reprocess, uncal2rate_steps)
+                    (in_filepath, out_filepath, reprocess, uncal2rate_steps, satfrac_dict)
                     for in_filepath, out_filepath in zip(filepaths, out_filepaths)
                 ]
 

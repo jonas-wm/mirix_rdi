@@ -19,7 +19,7 @@ from .fft_utils import convolve_image, get_optimal_kernel
 from .fft_utils import apply_rdi, get_rdi_params
 
 # 4. Flux measurement
-from .flux_measurement_utils import measure_flux
+from .flux_measurement_utils import measure_flux, measure_flux_at
 # 5. JWST file wrapper
 from .jwst_fits import JFits
 

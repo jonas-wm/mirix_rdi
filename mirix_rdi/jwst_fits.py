@@ -737,6 +737,82 @@ class JFits:
         Returns the pixel scale in arcseconds/pixel, depending on the instrument and filter.
         """
         return self.instrument_configuration["pixel2arcsec"]
+
+
+    # --------------------------- #
+    # !-- Saturation fraction --! #
+    # --------------------------- #
+
+    def get_saturation_fraction(self, stellar_flux_jy: float = None, T_eff: float = 5000) -> float:
+        """
+        Returns the saturation fraction of the highest intensity pixel in the image,
+        based on the shape of a synthetic PSF for the given filter and the expected number of electrons
+        given the integration time and stellar flux.
+
+        Parameters
+        ----------
+        stellar_flux_jy: float
+            The expected stellar flux in Jy. If None, the flux of the star is retrieved from Vizier.
+        T_eff: float
+            Argument passed to the flux estimate from Vizier. The effective temperature of the star in Kelvin. Default is 5000 K.
+            This will lead to the fit of a blackbody curve at that temeprature. At MIRI wavelengths, the result is actually
+            independant of the star temeprature.
+
+        Notes
+        -----
+        This estimated number of electrons as well as the saturation limit are rough estimates,
+        the result might not be 100% accurate, and might be above `1.0`.
+
+        We saturation limit is set to `2e5` electrons for MIRI and `1e5` electrons for NIRCam.
+        For NIRCam, this number should depend on the detector (short or long) but this function's
+        main objective is to have a number proportional to the saturation fraction, not an exact value.
+
+        This function is intended to work even if the data isn't loaded, which enables its use
+        through the `jwst` data reduction pipeline.
+
+        """
+        sfilter = SFilter(self.filter_id)
+
+        # 0. Set saturation limit
+        if self.ismiri:
+            saturation_limit = 2e5
+        else:
+            saturation_limit = 1e5
+
+        # 1. Get the stellar flux in Jy if not provided
+        if stellar_flux_jy is None:
+            stellar_flux_jy = get_photometry_jy(
+                self._target, # this one is supposed to be simbad resolvable
+                self.filter_id,
+                T_eff=T_eff
+            )
+
+        # 2. Get the max pixel flux value
+        from .psf_utils import get_psf
+        from .conversion_utils import convert_jy_to_wm2m
+        psf = get_psf(
+            self.filter,
+            oversample=4 if self.is_miri_coronagraphy else 1, # for coronagraphy, we need a higher oversampling to get the center right
+            downsample_factor=4 if self.is_miri_coronagraphy else 1,
+            _remove_coronagraphic_mask=True,
+            fov_pixels=50
+        )
+        max_flux_pixel = psf.max()
+        max_flux_pixel_jy = stellar_flux_jy * max_flux_pixel
+        max_flux_pixel_wm2m = convert_jy_to_wm2m(
+            wavelength = sfilter.wl_pivot,
+            flux_jy = max_flux_pixel_jy
+        )
+
+        # 3. Get the number of electrons for that pixel value
+        integration_time = self.integration_time_s
+        n_electrons = sfilter.get_nphotons( # func name is a lie, it actually returns electrons
+            flux = max_flux_pixel_wm2m,
+            A = 25.4, # m^2
+            exposure_time = integration_time
+        )
+
+        return n_electrons / saturation_limit
     
 
     # ---------- #
