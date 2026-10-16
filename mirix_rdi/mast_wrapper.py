@@ -22,10 +22,23 @@ def get_steps_dict(filters:str|list[str]) -> dict:
     
     Maximum cores is set to `jump` and `ramp_fit` but my cause the code to crash if not safeguarded inside a `if __name__ == "__main__".`
     If this is an issue, set to None.
+
+    Notes
+    -----
+    For my work, the most important part has been setting the groups to mitigate the Brighter Fatter Effect, who is otherwise
+    very tricky to model and subtract out. I have thus implemented convinience functionalities to set the first and last groups
+    to use for the ramp fitting.
+
+    Firstly, the last group can be set to a negative value, which will be interpreted as "the last group minus X", where X is the
+    absolute value of the negative number. Secondly, if this dictionnary is passed to `jwst_download` with several targets,
+    you can pass a list of values to `firstgroup` and `lastgroup`, and the code will interpret value i of the list as the value to
+    use for target i. This is useful if you have several targets with different brightnesses, and thus different saturation levels,
+    and thus different BFE behavior. Notes that (i think) the lastgroup is included, hence -1 means all groups, ancd -2 all groups
+    except the last one.
     """
     filters = [filters] if isinstance(filters, str) else filters
     # check that all are corono or none corono
-    assert all(filter.upper() in ["F1065C", "F1140C", "F1550C"] for filter in filters) or all(filter.upper() not in ["F1065C", "F1140C", "F1550C"] for filter in filters), "All filters must be either coronagraphic or non-coronagraphic."
+    # assert all(filter.upper() in ["F1065C", "F1140C", "F1550C"] for filter in filters) or all(filter.upper() not in ["F1065C", "F1140C", "F1550C"] for filter in filters), "All filters must be either coronagraphic or non-coronagraphic."
     skip_flat = any(filter.upper() in ["F1065C", "F1140C", "F1550C"] for filter in filters)
     # never use the flat for coronagraphic observations
 
@@ -54,7 +67,6 @@ def get_steps_dict(filters:str|list[str]) -> dict:
             "skip": False,
             "firstgroup": 6,
             "lastgroup":None, # it supports negative values! (because my code handles it)
-            "satfrac": None # automatically override "lastgroup" to aim for a given saturation fraction => allows matching BFE
         },
         'gain_scale': {"skip": True},
         # 2. RATE to CAL
@@ -70,59 +82,84 @@ def get_steps_dict(filters:str|list[str]) -> dict:
     return steps
 
 
+def parse_steps_dict(steps: dict, filepath: str, targets: list[str] = None) -> dict:
+    """
+    Transforms the steps dictionnary, that might contain some special stuff that my code
+    handles but not the JWST pipeline, into a dictionnary that can be used by the JWST pipeline.
+
+    Parameters
+    ----------
+    steps : dict
+        The steps dictionnary to transform.
+    filepath : str, optional
+        The path to the file that will be processed
+    targets : list[str], optional
+        Some custom arguments of my wrapper around the JWST pipeline allow to specify values that would
+        be different for different targets. These lists of values must match the provided length of
+        the `targets` list (same order). Internally, we check which target the file correpsonds to,
+        and use the corresponding value in the list.
+    """
+    # 1. Make a copy of the steps dictionnary
+    steps_local = copy.deepcopy(steps)
+
+    # 2. Load the JFits information without loading the data
+    jf = JFits(filepath, memmap=True)
+
+    # 3. If targets is not None, find the index and correctly select the firstgroup and lastgroup values
+    if targets is not None:
+        if (
+            "firstgroup" in steps_local["ramp_fit"] and isinstance(steps_local["ramp_fit"]["firstgroup"], list)
+            or
+            "lastgroup" in steps_local["ramp_fit"] and isinstance(steps_local["ramp_fit"]["lastgroup"], list)
+        ):
+            for i, target in enumerate(targets):
+                if jf.is_target(target):
+                    if "firstgroup" in steps_local["ramp_fit"] and isinstance(steps_local["ramp_fit"]["firstgroup"], list):
+                        steps_local["ramp_fit"]["firstgroup"] = steps_local["ramp_fit"]["firstgroup"][i]
+                    if "lastgroup" in steps_local["ramp_fit"] and isinstance(steps_local["ramp_fit"]["lastgroup"], list):
+                        steps_local["ramp_fit"]["lastgroup"] = steps_local["ramp_fit"]["lastgroup"][i]
+                    break
+
+    # 4. Modify lastgroup if negative
+    if "lastgroup" in steps_local["ramp_fit"]:
+        if steps_local["ramp_fit"]["lastgroup"] is None:
+            del steps_local["ramp_fit"]["lastgroup"]
+        elif steps_local["ramp_fit"]["lastgroup"] < 0:
+            steps_local["ramp_fit"]["lastgroup"] = jf.ngroups + steps_local["ramp_fit"]["lastgroup"]
+
+            if steps_local["ramp_fit"]["lastgroup"] < 1:
+                steps_local["ramp_fit"]["lastgroup"] = 1
+
+    # 4. Make lastgroup at least equal to firstgroup
+    if (
+        "firstgroup" in steps_local["ramp_fit"] and "lastgroup" in steps_local["ramp_fit"]
+        and steps_local["ramp_fit"]["lastgroup"] <= steps_local["ramp_fit"]["firstgroup"]
+    ):
+        steps_local["ramp_fit"]["lastgroup"] = steps_local["ramp_fit"]["firstgroup"]  +1
+
+    return steps_local
+
+    
+    
+
+
 # --------------- #
 # !-- Workers --! #
 # --------------- #
 
 def _process_detector1_file(args):
     # 1. Gather the input arguemnts
-    in_filepath, out_filepath, reprocess, uncal2rate_steps, satfrac_dict = args
+    in_filepath, out_filepath, reprocess, uncal2rate_steps = args
 
     # 2. Check if the output file already exists
     if os.path.isfile(out_filepath) and not reprocess:
         return
 
-    # 3. Load what is needed
     from jwst.pipeline import Detector1Pipeline
-    steps_local = copy.deepcopy(uncal2rate_steps)
-    jf = JFits(in_filepath, memmap=True) # data not loaded here
-
-    # 4. Override lastgroup if satfrac is specified
-    if satfrac_dict is not None:
-        # > a. Get the saturation fraction for this file using the UID
-        uid = jf.unique_observation_id
-        satfrac = None
-        target_satfrac = satfrac_dict["Target Saturation Fraction"]
-        for i, uid_ in enumerate(satfrac_dict["UID"]):
-            if uid_ == uid:
-                satfrac = satfrac_dict["Saturation fraction"][i]
-                new_ngroups = satfrac_dict["New number of groups"][i]
-                break
-        if new_ngroups is not None:
-            steps_local["ramp_fit"]["lastgroup"] = new_ngroups
-
-    if "lastgroup" in steps_local["ramp_fit"]:
-        if steps_local["ramp_fit"]["lastgroup"] is None:
-            del steps_local["ramp_fit"]["lastgroup"]
-        elif steps_local["ramp_fit"]["lastgroup"] < 0:
-            steps_local["ramp_fit"]["lastgroup"] = (
-                JFits(in_filepath, memmap=True).ngroups
-                + steps_local["ramp_fit"]["lastgroup"]
-            )
-
-            if steps_local["ramp_fit"]["lastgroup"] < 1:
-                steps_local["ramp_fit"]["lastgroup"] = 1
-
-    if (
-        "firstgroup" in steps_local["ramp_fit"] and "lastgroup" in steps_local["ramp_fit"]
-        and steps_local["ramp_fit"]["lastgroup"] < steps_local["ramp_fit"]["firstgroup"]
-    ):
-        steps_local["ramp_fit"]["lastgroup"] = steps_local["ramp_fit"]["firstgroup"]
-
     Detector1Pipeline.call(
         in_filepath,
         save_results=True,
-        steps=steps_local,
+        steps=uncal2rate_steps,
         output_dir=os.path.dirname(in_filepath),
     )
 
@@ -344,83 +381,11 @@ def jwst_download(
                 ))
                 for filepath in filepaths
             ]
-
-            # 2. Collect Vizier photometry for targets if needed
-            if (target_satfrac := steps["ramp_fit"].get("satfrac", None)) is not None:
-                # Find all targets in the filepaths
-                with Task("Precomputing saturation fractions for targets..."):
-                    satfrac_dict = {
-                        "UID": [],
-                        "Target": [],
-                        "Saturation fraction": [],
-                        "Number of groups": [],
-                        "Integration time (s)": [],
-                        "New number of groups": [],
-                        "Target Saturation Fraction": []
-                    }
-                    for filepath in ProgressBar(filepaths):
-                        jf = JFits(filepath, memmap=True)
-                        try:
-                            satfrac = jf.get_saturation_fraction()
-                            satfrac_dict["UID"].append(jf.unique_observation_id)
-                            satfrac_dict["Target"].append(jf.target)
-                            satfrac_dict["Saturation fraction"].append(satfrac)
-                            satfrac_dict["Number of groups"].append(jf.ngroups)
-                            satfrac_dict["Integration time (s)"].append(jf.integration_time_s)
-                            satfrac_dict["Target Saturation Fraction"].append(target_satfrac)
-                            satfrac_dict["New number of groups"].append(jf.ngroups if satfrac is None else min(int(round(jf.ngroups * target_satfrac / satfrac)), jf.ngroups))
-                        except Exception as e:
-                            Message(f"Error computing saturation fraction for {jf.unique_observation_id} ({jf.target}):", "!").print(e)
-                            satfrac_dict["UID"].append(jf.unique_observation_id + " (error)")
-                            satfrac_dict["Target"].append(jf.target)
-                            satfrac_dict["Saturation fraction"].append(None)
-                            satfrac_dict["Number of groups"].append(jf.ngroups)
-                            satfrac_dict["Integration time (s)"].append(jf.integration_time_s)
-                            satfrac_dict["Target Saturation Fraction"].append(target_satfrac)
-                            satfrac_dict["New number of groups"].append(None)
-                       
-                    Message("Saturation fractions:").table(satfrac_dict)
-                    time.sleep(5) # wait a bit to let the user read the table
-            else:
-                satfrac_dict = None
-
-            if "satfrac" in steps["ramp_fit"]:
-                del steps["ramp_fit"]["satfrac"]
-                
-
         
             # 3. Process UNCAL to RATE and RATEINTS
             with Task(f"Pipeline {cstr(_from):b} to {cstr(_to):b}..."):
-                #for in_filepath, out_filepath in ProgressBar(zip(filepaths, out_filepaths), size=len(filepaths)):
-                #    if not os.path.isfile(out_filepath) or reprocess:
-                #        from jwst.pipeline import Detector1Pipeline
-                #        # get the number of groups in the header
-                #        import copy
-                #        steps_local = copy.deepcopy(uncal2rate_steps)
-                #        if "lastgroup" in steps_local["ramp_fit"]:
-                #            if steps_local["ramp_fit"]["lastgroup"] is None:
-                #                del steps_local["ramp_fit"]["lastgroup"]
-                #            else:
-                #                if steps_local["ramp_fit"]["lastgroup"] < 0:
-                #                    steps_local["ramp_fit"]["lastgroup"] = JFits(in_filepath, memmap=True).ngroups + steps_local["ramp_fit"]["lastgroup"]
-                #                    if steps_local["ramp_fit"]["lastgroup"] < 0:
-                #                        steps_local["ramp_fit"]["lastgroup"] = 0
-                #        # make last group at last equal to first group
-                #        if "firstgroup" in steps_local["ramp_fit"] and "lastgroup" in steps_local["ramp_fit"]:
-                #            if steps_local["ramp_fit"]["lastgroup"] < steps_local["ramp_fit"]["firstgroup"]:
-                #                steps_local["ramp_fit"]["lastgroup"] = steps_local["ramp_fit"]["firstgroup"]
-                #        
-                #   
-                #        Message(f"Steps for {os.path.basename(in_filepath)}:").list(steps_local)
-                #        Detector1Pipeline.call(
-                #            in_filepath,
-                #            save_results=True,
-                #            steps=steps_local,
-                #            output_dir=os.path.dirname(in_filepath)
-                #        )
-                #filepaths = out_filepaths
                 tasks = [
-                    (in_filepath, out_filepath, reprocess, uncal2rate_steps, satfrac_dict)
+                    (in_filepath, out_filepath, reprocess, parse_steps_dict(uncal2rate_steps), in_filepath, targets)
                     for in_filepath, out_filepath in zip(filepaths, out_filepaths)
                 ]
 

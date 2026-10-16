@@ -2430,15 +2430,16 @@ class JFits:
             raise ValueError(f"Select substrings must be a string or a list of strings, got {type(select_substrings)}.")
 
         # 2. Find all files in the folders
-        all_files: list[str] = []
-        for folder in folders:
-            if include_subfolders:
-                all_files += [str(f) for f in Path(folder).rglob("*.fits")]
-            else:
-                all_files += [os.path.join(folder, f) for f in os.listdir(folder) if f.endswith(".fits")]
-        # remove duplicates without distrubing the order
-        #all_files = list(set(all_files))
-        all_files = list(dict.fromkeys(all_files))
+        with Task("Loacating files..."):
+            all_files: list[str] = []
+            for folder in folders:
+                if include_subfolders:
+                    all_files += [str(f) for f in Path(folder).rglob("*.fits")]
+                else:
+                    all_files += [os.path.join(folder, f) for f in os.listdir(folder) if f.endswith(".fits")]
+            # remove duplicates without distrubing the order
+            #all_files = list(set(all_files))
+            all_files = list(dict.fromkeys(all_files))
 
         # 3. Find aliases for the targets
         if targets is not None:
@@ -2448,68 +2449,71 @@ class JFits:
                 all_targets.extend(oplanet.get_star_aliases(target))
             all_targets = [t.lower().replace(" ", "").replace("_", "").replace("-", "").replace("*","").strip() for t in all_targets]
             targets = list(set(all_targets)) # remove duplicates
-                
-        # 4. Filter files based on types
-        if types is not None:
-            all_files = [f for f in all_files if any(f.endswith(f"{t}.fits") for t in types) and os.path.basename(f).startswith("jw")]
-        else:
-            all_files = [f for f in all_files if os.path.basename(f).startswith("jw")]
 
-        # 5. Filter based on filename
-        if filters is not None:
-            all_files = [
-                f for f in all_files
-                if any(f"filter-{filter.lower()}" in os.path.basename(f).lower() for filter in filters)
-                or not "filter-" in os.path.basename(f).lower()
-            ]
-        if pids is not None:
-            all_files = [
-                f for f in all_files
-                if any(f"pid-{pid}" in os.path.basename(f).lower() for pid in pids)
-                or not "pid-" in os.path.basename(f).lower()
-            ]
-        if observation_numbers is not None:
-            all_files = [
-                f for f in all_files
-                if any(f"obs-{obs}" in os.path.basename(f).lower() for obs in observation_numbers)
-                or not "obs-" in os.path.basename(f).lower()
-            ]
-        if dates is not None:
-            all_files = [
-                f for f in all_files
-                if any(f"date-{date}" in os.path.basename(f).lower() for date in dates)
-                or not "date-" in os.path.basename(f).lower()
-            ]
-        
+        with Task("Locating files based on file names..."):
+            
+            # 4. Filter files based on types
+            if types is not None:
+                all_files = [f for f in all_files if any(f.endswith(f"{t}.fits") for t in types) and os.path.basename(f).startswith("jw")]
+            else:
+                all_files = [f for f in all_files if os.path.basename(f).startswith("jw")]
+
+            # 5. Filter based on filename
+            if filters is not None:
+                all_files = [
+                    f for f in all_files
+                    if any(f"filter-{filter.lower()}" in os.path.basename(f).lower() for filter in filters)
+                    or not "filter-" in os.path.basename(f).lower()
+                ]
+            if pids is not None:
+                all_files = [
+                    f for f in all_files
+                    if any(f"pid-{pid}" in os.path.basename(f).lower() for pid in pids)
+                    or not "pid-" in os.path.basename(f).lower()
+                ]
+            if observation_numbers is not None:
+                all_files = [
+                    f for f in all_files
+                    if any(f"obs-{obs}" in os.path.basename(f).lower() for obs in observation_numbers)
+                    or not "obs-" in os.path.basename(f).lower()
+                ]
+            if dates is not None:
+                all_files = [
+                    f for f in all_files
+                    if any(f"date-{date}" in os.path.basename(f).lower() for date in dates)
+                    or not "date-" in os.path.basename(f).lower()
+                ]
+            
 
         # 6. Filter files based on the other criteria
         matching_files = []
-        for filepath in all_files:
-            try:
-                jf = JFits(filepath, memmap=True) # don't open data, keep it fast
-            except Exception as e:
-                continue # skip files that cannot be opened
-            if pids is not None and jf.pid not in pids:
-                continue
-            if targets is not None and not (
-                jf.target.lower().replace(" ", "").replace("_","").replace("-","").replace("*","").strip() in targets \
-                    or \
-                    jf._target.lower().replace(" ", "").replace("_","").replace("-","").replace("*","").strip() in targets
-            ):
-                continue
-            if reject_substrings is not None and any(substring.lower() in jf.target.lower() for substring in reject_substrings):
-                continue
-            if select_substrings is not None and not any(substring.lower() in jf.target.lower() for substring in select_substrings):
-                continue
-            if filters is not None and jf.filter.lower() not in [f.lower() for f in filters]:
-                continue
-            if observation_numbers is not None and jf.observation_number not in observation_numbers:
-                continue
-            if subarrays is not None and jf.subarray.lower() not in [s.lower() for s in subarrays]:
-                continue
-            if dates is not None and jf.observation_date not in dates:
-                continue
-            matching_files.append(filepath)
+        with Task("Filtering based on file data..."):
+            for filepath in ProgressBar(all_files):
+                try:
+                    jf = JFits(filepath, memmap=True) # don't open data, keep it fast
+                except Exception as e:
+                    continue # skip files that cannot be opened
+                if pids is not None and jf.pid not in pids:
+                    continue
+                if targets is not None and not (
+                    jf.target.lower().replace(" ", "").replace("_","").replace("-","").replace("*","").strip() in targets \
+                        or \
+                        jf._target.lower().replace(" ", "").replace("_","").replace("-","").replace("*","").strip() in targets
+                ):
+                    continue
+                if reject_substrings is not None and any(substring.lower() in jf.target.lower() for substring in reject_substrings):
+                    continue
+                if select_substrings is not None and not any(substring.lower() in jf.target.lower() for substring in select_substrings):
+                    continue
+                if filters is not None and jf.filter.lower() not in [f.lower() for f in filters]:
+                    continue
+                if observation_numbers is not None and jf.observation_number not in observation_numbers:
+                    continue
+                if subarrays is not None and jf.subarray.lower() not in [s.lower() for s in subarrays]:
+                    continue
+                if dates is not None and jf.observation_date not in dates:
+                    continue
+                matching_files.append(filepath)
 
         return matching_files
 
