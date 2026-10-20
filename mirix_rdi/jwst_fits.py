@@ -77,7 +77,8 @@ class JFits:
             if self.is_miri_coronagraphy:
                 self.target_offset = self.miri_coronagraph_centers[self.filter.upper()] * self.pixel2arcsec
         except ValueError:
-            pass # if WCS has not been consturcted by the pipelin yet
+            # if WCS has not been consturcted by the pipelin yet
+            self._target_offset = np.array((0.0, 0.0))
 
 
     def __eq__(self, other) -> bool:

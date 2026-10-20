@@ -82,7 +82,7 @@ def get_steps_dict(filters:str|list[str]) -> dict:
     return steps
 
 
-def parse_steps_dict(steps: dict, filepath: str, targets: list[str] = None) -> dict:
+def _parse_steps_dict(steps: dict, filepath: str, targets: list[str] = None) -> dict:
     """
     Transforms the steps dictionnary, that might contain some special stuff that my code
     handles but not the JWST pipeline, into a dictionnary that can be used by the JWST pipeline.
@@ -385,7 +385,7 @@ def jwst_download(
             # 3. Process UNCAL to RATE and RATEINTS
             with Task(f"Pipeline {cstr(_from):b} to {cstr(_to):b}..."):
                 tasks = [
-                    (in_filepath, out_filepath, reprocess, parse_steps_dict(uncal2rate_steps), in_filepath, targets)
+                    (in_filepath, out_filepath, reprocess, _parse_steps_dict(uncal2rate_steps, in_filepath, targets))
                     for in_filepath, out_filepath in zip(filepaths, out_filepaths)
                 ]
 
