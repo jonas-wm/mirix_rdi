@@ -43,6 +43,27 @@ def nanmedstd(arr: np.ndarray, axis=None) -> np.ndarray:
         arr, axis=axis, nan_policy='omit', scale='normal'
     )
 
+def nanmeanclip(q: float = 0.1) -> callable:
+    """
+    Returns a function that computes the mean of an array after clipping the lowest and highest q fraction of values.
+
+    Parameters
+    ----------
+    q : float, optional
+        Fraction of values to clip from both ends of the array. Must be between 0 and 0.5. Default is 0.1 (10%).
+    """
+    assert 0 <= q < 0.5, "q must be between 0 and 0.5"
+    def _clipped_mean(arr):
+        arr = arr[~np.isnan(arr)]  # remove NaNs
+        if len(arr) == 0:
+            return np.nan
+        lower_bound = np.quantile(arr, q)
+        upper_bound = np.quantile(arr, 1 - q)
+        clipped_arr = arr[(arr >= lower_bound) & (arr <= upper_bound)]
+        return np.mean(clipped_arr)
+
+    return _clipped_mean
+
 
 def get_radial_profile(
     image_array2d:np.ndarray,
@@ -289,7 +310,7 @@ def get_signal_map(
     # 2. Subtract azimutal mean
     r, mean_profile = get_radial_profile(
         np.where(target_mask, np.nan, image_array2d),
-        aggregate_func=np.nanmedian,  # or np.nanmedian for robustness
+        aggregate_func=nanmeanclip(),  # or np.nanmedian for robustness
         bin_size=5 # i guess psf have approx this size...
     )
     _, mean_2d = get_radial_profile_2D(r, mean_profile, image_array2d)
@@ -1027,6 +1048,73 @@ def get_alignment_transmission_map(
     Tr_map = _to_even_shape(Tr_map)
 
     return Tr_map
+
+
+# --------------------------------- #
+# !-- Median Value Transmission --! #
+# --------------------------------- #
+
+def get_meanval_transmission_map(
+    companion_psf: np.ndarray,
+    kernel: np.ndarray | str = None,
+    symmetric: bool = False
+) -> np.ndarray:
+    """
+    At very small separations, the companion PSF might bias the estimation
+    of the local mean value. Indeed, the `snr` computation subtracts an azimutal
+    median from the image, in order to make sure that it is centered around zero.
+    However, if a companion is present, the azimutal median will be biased towards
+    the companion flux, which might lead to an oversubtraction. This is what the
+    current function takes into account.
+
+    Parameters
+    ----------
+    companion_psf : np.ndarray
+        The expected PSF of the companion, centered at the center of the image (not on the companion).
+        The shape of the PSF defines the shape of the output transmission map.
+    kernel : np.ndarray or str, optional
+        The kernel used for the flux measurement (or SNR estimation). If None, the companion psf
+        will be used. By default None.
+    symmetric : bool, optional
+        If True, the companion will be injcted on both sides of the image. This might be necessary
+        if a symmetrization step was included in the pipeline to mitigate residual speckle noise. By default False.
+
+    Returns
+    -------
+    np.ndarray
+        Algorithmic throughput. Divide by this to correct for oversubtraction of the companion PSF during the
+        azimutal median subtraction step.
+    """
+    max_companion_shape = np.max(companion_psf.shape)
+    shift_extent = max_companion_shape // 2 + 1
+    shifts = np.arange(0, shift_extent) + 0.5
+    throughput_map = []
+    for shift in ProgressBar(shifts):
+        if kernel is None:
+            kernel = companion_psf
+        # 1. Shift the PSF to some location
+        if not symmetric:
+            shifted_psf = shift_image(companion_psf, dx=shift, dy=0)
+            kernel = shift_image(kernel, dx=shift, dy=0)
+        else:
+            shifted_psf = shift_image(companion_psf, dx=shift, dy=0) + shift_image(companion_psf, dx=-shift, dy=0)
+            kernel = shift_image(kernel, dx=shift, dy=0) + shift_image(kernel, dx=-shift, dy=0)
+
+        # 2. Compute the azimutal mean
+        r, azimutal_mean = get_radial_profile(
+            shifted_psf,
+            aggregate_func=nanmeanclip()
+        )
+        _, meanmap = get_radial_profile_2D(r, azimutal_mean, shifted_psf)
+        shifted_psf_mediansub = shifted_psf - meanmap
+        throughput = np.sum(shifted_psf_mediansub * kernel) / np.sum(companion_psf * kernel)
+        throughput_map.append(throughput)
+    throughput_map = np.array(throughput_map)
+    _, throughput_map_2d = get_radial_profile_2D(shifts, throughput_map, companion_psf, pixel2arcsec=1.0)
+    return throughput_map_2d
+        
+
+
 
 
 
