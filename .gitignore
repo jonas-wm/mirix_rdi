@@ -1,0 +1,59 @@
+
+
+# ------------- #
+# !-- Usual --! #
+# ------------- #
+
+__pycache__/
+.vscode/
+build/
+dist/
+*.egg-info/
+.ipynb_checkpoints/
+trash/
+
+
+# ------------------------ #
+# !-- Project specific --! #
+# ------------------------ #
+
+*.fits
+*.h5
+*.npy
+*.png
+
+
+
+
+
+# ------------ #
+# !-- Tuto --! #
+# ------------ #
+
+# 1. How to modify the .gitignore and update the .git accordingly
+# >>> Modify the .gitignore file to include or exclude files/directories as needed.
+# >>> run: `git rm -r --cached .` to remove all files.
+# >>> run: `git add .` to stage all files again.
+# >>> run: `git commit -m "Update .gitignore"` to commit the changes.
+
+# 2. How to specify paths relative to root or not
+# >>> __pycache__/ # This will ignore the __pycache__ directory in any subdirectory.
+# >>> data/ # This will ignore the data directory in any subdirectory.
+# >>> /data/ # This will ignore the data directory only in the root of the repository.
+
+# 3. How to ignore files with specific patterns
+# >>> *.fits # This will ignore all files with the .fits extension in any subdirectory.
+# >>> /data/**/*.fits # This will ignore all .fits files in the data directory and its subdirectories.
+#
+# Here is a list of patterns:
+# * => zero or more characters, but not "/"
+# ? => one character, but not "/"
+# [abc] => one character given in the bracket
+# [0-9] => one character in the range given in the bracket
+# **/ => zero or more directories
+# /** => zero or more directories and subdirectories
+
+# 4. How to negate a previous ignore rule
+# >>> !important.txt # This will not ignore the important.txt file, even if a previous rule ignored it.
+
+
