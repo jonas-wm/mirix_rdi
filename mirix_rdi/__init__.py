@@ -48,3 +48,6 @@ from .rgrid import RGrid, plot_image2d, plot_north_east, plot_radial_profile, ma
 
 # 11. Contrast curve utils
 from .cc_utils import extrapolate_detlim
+
+# 12. Matplotlib utils
+from .mpl_utils import get_mpl_mode
