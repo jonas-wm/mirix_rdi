@@ -21,6 +21,7 @@ trash/
 *.h5
 *.npy
 *.png
+*.pdf
 
 
 
