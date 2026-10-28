@@ -3113,7 +3113,7 @@ class JFits:
             transmission_map,
             circle_inner = circle_inner,
             circle_outer = circle_outer,
-            colormap="gray",
+            colormap="hsv",
             colorbar_label=r"Transmission",
             colorbar_shrink=0.7,
             vmax=1,

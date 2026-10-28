@@ -1050,9 +1050,9 @@ def get_alignment_transmission_map(
     return Tr_map
 
 
-# --------------------------------- #
-# !-- Median Value Transmission --! #
-# --------------------------------- #
+# ------------------------ #
+# !-- SNR Transmission --! #
+# ------------------------ #
 
 def get_meanval_transmission_map(
     companion_psf: np.ndarray,
@@ -1095,10 +1095,10 @@ def get_meanval_transmission_map(
         # 1. Shift the PSF to some location
         if not symmetric:
             shifted_psf = shift_image(companion_psf, dx=shift, dy=0)
-            kernel = shift_image(kernel, dx=shift, dy=0)
+            shifted_kernel = shift_image(kernel, dx=shift, dy=0)
         else:
             shifted_psf = shift_image(companion_psf, dx=shift, dy=0) + shift_image(companion_psf, dx=-shift, dy=0)
-            kernel = shift_image(kernel, dx=shift, dy=0) + shift_image(kernel, dx=-shift, dy=0)
+            shifted_kernel = shift_image(kernel, dx=shift, dy=0) + shift_image(kernel, dx=-shift, dy=0)
 
         # 2. Compute the azimutal mean
         r, azimutal_mean = get_radial_profile(
@@ -1107,12 +1107,67 @@ def get_meanval_transmission_map(
         )
         _, meanmap = get_radial_profile_2D(r, azimutal_mean, shifted_psf)
         shifted_psf_mediansub = shifted_psf - meanmap
-        throughput = np.sum(shifted_psf_mediansub * kernel) / np.sum(companion_psf * kernel)
+        throughput = np.sum(shifted_psf_mediansub * shifted_kernel / 2) / np.sum(companion_psf * kernel)
         throughput_map.append(throughput)
     throughput_map = np.array(throughput_map)
     _, throughput_map_2d = get_radial_profile_2D(shifts, throughput_map, companion_psf, pixel2arcsec=1.0)
+    throughput_map_2d = np.clip(throughput_map_2d, 0, 1) # because of behavior at the edges of the image
     return throughput_map_2d
         
+
+def get_std_transmission_map(
+    image_array2d: np.ndarray,
+    psf_or_filter: np.ndarray|str,
+    n_sigmas: int = 5,
+    symmetric = True,
+) -> np.ndarray:
+    """
+    The presence of a PSF will increase the azimutal standard deviation, and hence
+    the noise map, leading to a lwoer SNR and an effective attenuation of the companion flux,
+    which needs to be corrected for. This function returns the effective attenuation
+    related to this effect.
+
+    Parameters
+    ----------
+    image_array2d : np.ndarray
+        2D array representing the image. From this image, the number of pixels
+        per annulus is computed.
+    psf_or_filter : np.ndarray or str
+        The PSF kernel used for the convolution in the SNR calculation. Used for predicting
+        PSF dilution and PSF std contribution in annulus. Must be odd in shape.
+        Providing filter name is better.
+    n_sigmas : int, optional
+        The number of sigmas for the detection limit. By default 5.
+
+    Returns
+    -------
+    np.ndarray
+        2D array representing the effective attenuation of the companion flux due to the presence of a
+        PSF in the image, which increases the azimutal standard deviation and hence the noise map.
+
+    Notes
+    -----
+    This function can start to diverge at very small separations, and this is completly expected.
+    THe impact of the presence of a PSF on azimutal noise explodes faster (x^2 instead of x)
+    than the signal.
+    """
+
+    # 1. Compute the number of pixels in each annulus
+    r, rp_count = get_radial_profile(np.where(np.isnan(image_array2d), 0, 1), aggregate_func=np.sum, bin_size = 3, bin_subdivision=3)
+    _, rp2d = get_radial_profile_2D(r, rp_count, image_array2d)
+
+    # 2. Get the companion PSF
+    companion_psf = _get_kernel(psf_or_filter)
+    mask_3pix = RGrid.from_image(companion_psf).to_pixel().mask(x_min=-1.5, x_max=1.5) # matched the bin size above
+    companion_inmask_squared = np.sum(companion_psf[mask_3pix]**2)
+    if symmetric:
+        companion_inmask_squared *= 2
+    dilution_factor_squared = np.sum(companion_psf**2)
+
+
+    return np.sqrt(
+        1 - (n_sigmas**2 / rp2d) * (companion_inmask_squared / dilution_factor_squared)
+    )
 
 
 
