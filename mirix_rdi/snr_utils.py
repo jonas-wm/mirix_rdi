@@ -1222,7 +1222,7 @@ def get_std_transmission_map(
     companion_inmask_var = []
     for _r in r:
         mask_3pix = RGrid.from_image(companion_psf).to_pixel().mask(
-            r_min=_r-1.5, r_max=_r+1.5, x_offset=-_r,
+            r_min=_r-0.5, r_max=_r+0.5, x_offset=-_r,
             x_min=0 if symmetric else None
         ) # shift the mask instead of the PSF, faster
         companion_inmask_var.append(np.var(companion_psf[mask_3pix]))
