@@ -153,6 +153,7 @@ def _process_detector1_file(args):
 
     # 2. Check if the output file already exists
     if os.path.isfile(out_filepath) and not reprocess:
+        Message(f"Output file already exists, skipping:").print(out_filepath)
         return
 
     from jwst.pipeline import Detector1Pipeline
@@ -381,7 +382,7 @@ def jwst_download(
                 ))
                 for filepath in filepaths
             ]
-        
+
             # 3. Process UNCAL to RATE and RATEINTS
             with Task(f"Pipeline {cstr(_from):b} to {cstr(_to):b}..."):
                 tasks = [
