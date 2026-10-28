@@ -1134,7 +1134,7 @@ def get_std_transmission_map(
         per annulus is computed.
     psf_or_filter : np.ndarray or str
         The PSF kernel used for the convolution in the SNR calculation. Used for predicting
-        PSF dilution and PSF std contribution in annulus. Must be odd in shape.
+        PSF dilution and PSF std contribution in annulus.
         Providing filter name is better.
     n_sigmas : int, optional
         The number of sigmas for the detection limit. By default 5.
@@ -1156,14 +1156,19 @@ def get_std_transmission_map(
     r, rp_count = get_radial_profile(np.where(np.isnan(image_array2d), 0, 1), aggregate_func=np.sum, bin_size = 3, bin_subdivision=3)
     _, rp2d = get_radial_profile_2D(r, rp_count, image_array2d)
 
-    # 2. Get the companion PSF
+    # 2. Find how much flux of the PSF falls in the annulus located at radius r
     companion_psf = _get_kernel(psf_or_filter)
-    mask_3pix = RGrid.from_image(companion_psf).to_pixel().mask(x_min=-1.5, x_max=1.5) # matched the bin size above
-    companion_inmask_squared = np.sum(companion_psf[mask_3pix]**2)
-    if symmetric:
-        companion_inmask_squared *= 2
+    companion_inmask_squared = []
+    for _r in r:
+        mask_3pix = RGrid.from_image(companion_psf).to_pixel().mask(r_min=_r-1.5, r_max=_r+1.5, x_offset=-_r) # shift the mask instead of the PSF, faster
+        if not symmetric:
+            companion_inmask_squared.append(np.sum(companion_psf[mask_3pix]**2))
+        else:
+            companion_inmask_squared.append(np.sum(companion_psf[mask_3pix]**2) * 2)
+    companion_inmask_squared = np.array(companion_inmask_squared)
+    _, companion_inmask_squared = get_radial_profile_2D(r, companion_inmask_squared, image_array2d)
+  
     dilution_factor_squared = np.sum(companion_psf**2)
-
 
     return np.sqrt(
         1 - (n_sigmas**2 / rp2d) * (companion_inmask_squared / dilution_factor_squared)
