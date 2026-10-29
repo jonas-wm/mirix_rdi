@@ -10,6 +10,7 @@ from .decorators import check_imports, check_paths
 from concurrent.futures import ThreadPoolExecutor, as_completed, ProcessPoolExecutor
 import copy
 import time
+from datetime import datetime
 
 # ------------- #
 # !-- Steps --! #
@@ -149,12 +150,17 @@ def _parse_steps_dict(steps: dict, filepath: str, targets: list[str] = None) -> 
 
 def _process_detector1_file(args):
     # 1. Gather the input arguemnts
-    in_filepath, out_filepath, reprocess, uncal2rate_steps = args
+    in_filepath, out_filepath, reprocess, reprocess_date, uncal2rate_steps = args
 
     # 2. Check if the output file already exists
-    if os.path.isfile(out_filepath) and not reprocess:
-        Message(f"Output file already exists, skipping:").print(out_filepath)
-        return
+    if os.path.isfile(out_filepath):
+        if not reprocess:
+            Message(f"Output file already exists, skipping:").print(out_filepath)
+            return
+        else:
+            if reprocess_date is not None and not _is_older_than(out_filepath, reprocess_date):
+                Message(f"Output file already exists and is newer than {reprocess_date}, skipping:").print(out_filepath)
+                return
 
     from jwst.pipeline import Detector1Pipeline
     Detector1Pipeline.call(
@@ -164,7 +170,14 @@ def _process_detector1_file(args):
         output_dir=os.path.dirname(in_filepath),
     )
 
-
+def _is_older_than(filepath: str, date: datetime) -> bool:
+    """
+    Checks if the file at `filepath` is older than the specified `date`.
+    """
+    if not os.path.isfile(filepath):
+        return False
+    file_mtime = datetime.fromtimestamp(os.path.getmtime(filepath))
+    return file_mtime < date
 
 
 
@@ -213,7 +226,7 @@ def jwst_download(
         of the data reduction pipeline. If None, uses the default steps specified in `get_steps_dict()`. Defaults to None.
     reprocess: bool, optional
         Whether to reprocess the data even if the output files already exist.
-        Defaults to False.
+        Defaults to False. If you pass a string, must be the format "YYYY-MM-DD HH:MM:SS", and will reprocess only if the output file is older than the specified date.
     query_filters: str| list[str], optional
         Some filters are not available by query. You sometimes need to query for a different filter, and then
         filter the results to the desired filter. This parameter allows you to specify the filter(s) that will
@@ -260,6 +273,13 @@ def jwst_download(
         _from in order and _to in order and order.index(_from) <= order.index(_to)
         for order in orders
     ), f"Invalid combination of _from and _to. Must be one of: {' | '.join(' --> '.join(order) for order in orders)}."
+
+    # 3. Extract reprocess date if it is a string
+    if isinstance(reprocess, str):
+        reprocess_date = datetime.strptime(reprocess, "%Y-%m-%d %H:%M:%S")
+        reprocess = True
+    else:
+        reprocess_date = None
 
     # ---------------------- #
     # !-- Create Folders --! #
@@ -386,7 +406,7 @@ def jwst_download(
             # 3. Process UNCAL to RATE and RATEINTS
             with Task(f"Pipeline {cstr(_from):b} to {cstr(_to):b}..."):
                 tasks = [
-                    (in_filepath, out_filepath, reprocess, _parse_steps_dict(uncal2rate_steps, in_filepath, targets))
+                    (in_filepath, out_filepath, reprocess, reprocess_date, _parse_steps_dict(uncal2rate_steps, in_filepath, targets))
                     for in_filepath, out_filepath in zip(filepaths, out_filepaths)
                 ]
 
@@ -420,14 +440,22 @@ def jwst_download(
         ]
         with Task(f"Pipeline {cstr(_from):b} to {cstr(_to):b}..."):
             for in_filepath, out_filepath in ProgressBar(zip(filepaths, out_filepaths), size=len(filepaths)):
-                if not os.path.isfile(out_filepath) or reprocess:
-                    from jwst.pipeline import Image2Pipeline
-                    Image2Pipeline.call(
-                        in_filepath,
-                        save_results=True,
-                        steps=rate2cal_steps,
-                        output_dir=os.path.dirname(in_filepath)
-                    )
+                if os.path.isfile(out_filepath):
+                    if not reprocess:
+                        Message(f"Output file already exists, skipping:").print(out_filepath)
+                        continue
+                    else:
+                        if reprocess_date is not None and not _is_older_than(out_filepath, reprocess_date):
+                            Message(f"Output file already exists and is newer than {reprocess_date}, skipping:").print(out_filepath)
+                            continue
+
+                from jwst.pipeline import Image2Pipeline
+                Image2Pipeline.call(
+                    in_filepath,
+                    save_results=True,
+                    steps=rate2cal_steps,
+                    output_dir=os.path.dirname(in_filepath)
+                )
             filepaths = out_filepaths
         _from = _to
     
