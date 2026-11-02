@@ -11,6 +11,7 @@ from .fft_utils import shift_image, crop_to
 from .rgrid import RGrid
 from scipy.stats import norm, t as student_t
 from typing import Literal
+from scipy.interpolate import interp1d
 
 
 # ------------- #
@@ -73,7 +74,7 @@ def nanmeanclip(q: float = 0.1) -> callable:
 
 
 # ============= #
-def get_radial_bins(
+def get_radial_masks(
     image_array2d: np.ndarray,
     bin_size: float = 2,
     bin_subdivision: int = 1,
@@ -109,7 +110,7 @@ def get_radial_bins(
     rgrid = RGrid.from_image(image_array2d).to_pixel()
 
     # 2. Define radial bins
-    max_radius = np.max([np.abs(rgrid.xx).max(), np.abs(rgrid.yy).max()]) if not stop_at_edge else np.max(rgrid.rr)
+    max_radius = np.max([np.abs(rgrid.xx).max(), np.abs(rgrid.yy).max()]) if stop_at_edge else np.max(rgrid.rr)
     r_bins_left = np.arange(0, max_radius-bin_size, bin_size/bin_subdivision)
     r_bins_right = r_bins_left + bin_size
     r_bins_right[-1] = np.inf # make sure that the masks cover the full image
@@ -127,7 +128,8 @@ def get_radial_profile(
     image_array2d: np.ndarray,
     aggregate_func: callable = nanmedstd,
     pixel2arcsec: float = 0.11,
-    bins: list[np.ndarray]|tuple[float, int] = (2, 1)
+    bins: list[np.ndarray]|tuple[float, int] = (2, 1),
+    bin_center_func: callable = np.median
 ):
     """
     Compute the radial profile of a 2D image by aggregating pixel values
@@ -146,8 +148,11 @@ def get_radial_profile(
         Pixel scale (in arcseconds/pixel), by default 0.11.
     bins : list[np.ndarray] or tuple[float, int], optional
         If a list of masks is provided, those will be used to define the radial bins.
-        If a tuple is provided, it should contain (bin_size, bin_subdivision). See `get_radial_bins`
+        If a tuple is provided, it should contain (bin_size, bin_subdivision). See `get_radial_masks`
         for more information on how the bins are defined. By default, (2, 1) is used.
+    bin_center_func : callable, optional
+        Function to compute the representative radius of each bin (default is `np.median`). Must take a 1D
+        array as input and return a single value.
 
     Returns
     -------
@@ -163,7 +168,7 @@ def get_radial_profile(
     # 1. Get the radial bins
     if isinstance(bins, tuple):
         bin_size, bin_subdivision = bins
-        masks = get_radial_bins(image_array2d, bin_size=bin_size, bin_subdivision=bin_subdivision)
+        masks = get_radial_masks(image_array2d, bin_size=bin_size, bin_subdivision=bin_subdivision)
     else:
         assert isinstance(bins, list) and all(isinstance(mask, np.ndarray) for mask in bins), "bins must be a list of masks or a tuple (bin_size, bin_subdivision)"
         masks = bins
@@ -173,14 +178,20 @@ def get_radial_profile(
 
     # 2. Compute the radial profile
     rr = RGrid.from_image(image_array2d).to_pixel().rr
-    r_arcsec = np.array([np.mean(rr[mask]) * pixel2arcsec for mask in masks])
-    r_arcsec[0] = 0.0  # ensure the first bin is at 0
+    r_arcsec = np.array([bin_center_func(rr[mask]) * pixel2arcsec for mask in masks])
+    # r_arcsec[0] = 0.0  # ensure the first bin is at 0
     profile_1d = np.array([aggregate_func(image_array2d[mask]) for mask in masks])
     return r_arcsec, profile_1d
 
 
 # ============= #
-def get_radial_profile_2D(r_arcsec:np.ndarray, profile_1d:np.ndarray, image_array2d:np.ndarray, pixel2arcsec:float = 0.11) -> tuple[np.ndarray, np.ndarray]:
+def get_radial_profile_2D(
+        r_arcsec:np.ndarray,
+        profile_1d:np.ndarray,
+        image_array2d:np.ndarray,
+        pixel2arcsec:float = 0.11,
+        interpolation: Literal['linear', 'nearest', 'quadratic', 'cubic'] = 'linear',
+    ) -> tuple[np.ndarray, np.ndarray]:
     """
     Create a 2D radial profile image from a 1D radial profile. This can be applied to contrast curves.
 
@@ -194,6 +205,9 @@ def get_radial_profile_2D(r_arcsec:np.ndarray, profile_1d:np.ndarray, image_arra
         2D image array to define the shape of the output profile.
     pixel2arcsec : float, optional
         Pixel scale (in arcseconds/pixel), by default 0.11.
+    interpolation : str, optional
+        Interpolation method to use when creating the 2D profile. Options are 'linear', 'nearest', 'quadratic', 'cubic'. Default is 'linear'.
+        Used to project 1D curve onto 2D space.
 
     Returns
     -------
@@ -206,9 +220,21 @@ def get_radial_profile_2D(r_arcsec:np.ndarray, profile_1d:np.ndarray, image_arra
     RR = rgrid.rr * pixel2arcsec  # in arcseconds, radial distance of each pixel
     
     # 2. Loop over all pixels and assign value by interpolating the 1D profile (nan if outside range)
-    profile_2d = np.full_like(RR, np.nan)
-    profile_2d = np.interp(RR, r_arcsec, profile_1d, left = profile_1d[0], right=np.nanmedian(profile_1d))
-    
+    valid_pixels = ~(np.isnan(profile_1d)|(np.isnan(r_arcsec)))
+    r_valid_pixels = r_arcsec[valid_pixels]
+    p_valid_pixels = profile_1d[valid_pixels]
+
+    ifunc = interp1d(
+        r_valid_pixels,
+        p_valid_pixels,
+        kind=interpolation,
+        bounds_error=False,
+        fill_value="extrapolate"
+    )
+    profile_2d = ifunc(RR)
+    # replace values outside of range by constant values
+    profile_2d[RR > r_valid_pixels.max()] = np.nanmedian(p_valid_pixels)
+
     # 3. Create the coordinates array
     coords_2d = np.stack((XX, YY), axis=-1)  # shape (ny, nx, 2)
     return coords_2d, profile_2d
@@ -216,9 +242,10 @@ def get_radial_profile_2D(r_arcsec:np.ndarray, profile_1d:np.ndarray, image_arra
 # ============= #
 def get_stdperpix_map(
     image_array2d: np.ndarray,
-    radial_bins: list[np.ndarray],
+    radial_masks: list[np.ndarray],
     target_mask: np.ndarray|None = None,
-    nanmedstd_switch: int = 200
+    nanmedstd_switch: int = 200,
+    interpolation: None|Literal["linear", "nearest", "zero", "slinear", "quadratic", "cubic"] = None,
 ) -> np.ndarray:
     """
     Estimates for each pixel the noise per pixel. 
@@ -227,7 +254,7 @@ def get_stdperpix_map(
     ----------
     image_array2d : np.ndarray
         2D array of the image. Noise will be estimated from the azimutal std in radial bins.
-    radial_bins : list[np.ndarray]
+    radial_masks : list[np.ndarray]
         List of masks defining the radial bins. 
     target_mask : np.ndarray, optional
         When you compute an SNR map and you have an actual detection, the noise map will be overestimated
@@ -241,33 +268,59 @@ def get_stdperpix_map(
         have two options: use `nanmedstd` and upscale it, or use `np.nanstd` but be biased by the presence of astrophysical sources. The solution
         is to use `nanstd` at small separations (there is quite little chance of having a source there) and `nanmedstd` at large separations (the annulus
         is bigger, has more pixels, and thus the difference between `nanmedstd` and `nanstd` behavior is negligible).
+    interpolation : str, optional
+        How to project the std computed per mask onto the full image. Computes one
+        std and radius per mask, then interpolates the std to all pixels depending on
+        their radius. If None, uses the masks instead and sets the std of each pixel to
+        be the std of the mask it belongs to.
     
     Returns
     -------
     np.ndarray
         2D array of the noise per pixel, same shape as `image_array2d`.
     """
+    if target_mask is None:
+        target_mask = np.zeros_like(image_array2d, dtype=bool)
+
+    if interpolation is None:
+        std_perpix_profile = np.zeros_like(radial_masks[0], dtype=float)
+        for mask in radial_masks:
+            no_target_mask = ~target_mask & mask
+            if np.sum(no_target_mask) < nanmedstd_switch:
+                std_perpix_profile[mask] = np.nanstd(image_array2d[no_target_mask], ddof=1)
+            else:
+                std_perpix_profile[mask] = nanmedstd(image_array2d[no_target_mask])
+        return std_perpix_profile
+
+
     # 1. Count the number of pixels in each bin
     r, count_profile = get_radial_profile(
-        np.where(target_mask, np.nan, image_array2d),
+        np.where(target_mask | np.isnan(image_array2d), 0, 1),
         aggregate_func=np.sum,
+        pixel2arcsec=1,
+        bins = radial_masks,
+        bin_center_func = np.max
     )
 
     # 2. Compute the noise profile
     r, std_profile = get_radial_profile(
         np.where(target_mask, np.nan, image_array2d),
-        aggregate_func=np.nanstd,
-        bins = radial_bins
+        aggregate_func=lambda x: np.nanstd(x, ddof=1),
+        bins = radial_masks,
+        bin_center_func = np.max,
+        pixel2arcsec=1
     )
     r, medstd_profile = get_radial_profile(
         np.where(target_mask, np.nan, image_array2d),
         aggregate_func=nanmedstd,
-        bins = radial_bins
+        bins = radial_masks,
+        bin_center_func = np.max,
+        pixel2arcsec=1
     )
 
     # 3. Choose the std profile based on the number of pixels in each bin
     std_perpix_profile = np.where(count_profile < nanmedstd_switch, std_profile, medstd_profile)
-    _, std_perpix_map = get_radial_profile_2D(r, std_perpix_profile, image_array2d)
+    _, std_perpix_map = get_radial_profile_2D(r, std_perpix_profile, image_array2d, interpolation=interpolation, pixel2arcsec=1)
 
     return std_perpix_map
 
@@ -650,7 +703,7 @@ def get_snr2flux(
 def get_neff(
     noise_map: np.ndarray,
     kernel: np.ndarray|str,
-    radial_bins: list[np.ndarray],
+    radial_masks: list[np.ndarray],
     inverse_weights: np.ndarray|None = None,
     npix_per_neff: float = 1.0
 ):
@@ -664,7 +717,7 @@ def get_neff(
         2D array of the noise map, computed from `get_noise_map`.
     kernel : np.ndarray or str
         2D kernel used for the signal estimation.
-    radial_bins : list[np.ndarray]
+    radial_masks : list[np.ndarray]
         List of masks defining the radial bins.
     inverse_weights : np.ndarray, optional
         2D array of the inverse weights. If not provided, it will be set to 1.0.
@@ -675,12 +728,12 @@ def get_neff(
     """
     kernel = _get_kernel(kernel)
     kernel = make_psf_odd(kernel)
-    assert len(radial_bins) > 0, "radial_bins must be a list of masks"
-    assert all(isinstance(mask, np.ndarray) for mask in radial_bins), "radial_bins must be a list of masks"
-    assert all(mask.shape == noise_map.shape for mask in radial_bins), "all masks must have the same shape as noise_map"
-    assert all(np.sum(mask) > 1 for mask in radial_bins), "all masks must have at least 2 pixels"
+    assert len(radial_masks) > 0, "radial_masks must be a list of masks"
+    assert all(isinstance(mask, np.ndarray) for mask in radial_masks), "radial_masks must be a list of masks"
+    assert all(mask.shape == noise_map.shape for mask in radial_masks), "all masks must have the same shape as noise_map"
+    assert all(np.sum(mask) > 1 for mask in radial_masks), "all masks must have at least 2 pixels"
     # check that masks are a disjoint union of the image
-    assert np.all(np.sum(radial_bins, axis=0) == 1), "radial_bins must be a disjoint union of the image"
+    assert np.all(np.sum(radial_masks, axis=0) == 1), "radial_masks must be a disjoint union of the image"
     
     v = np.ones_like(noise_map) if inverse_weights is None else inverse_weights
 
@@ -689,7 +742,7 @@ def get_neff(
 
     # 2. Compute the denominator
     denominator = np.zeros_like(noise_map)
-    for mask in radial_bins:
+    for mask in radial_masks:
         nu_g = np.sum(mask) / npix_per_neff - 1  # degrees of freedom
         assert nu_g > 0, f"One of the masks is too small and has too few degrees of freedom ({nu_g}). Use bigger masks."
         denominator = denominator + fftconvolve(
@@ -965,7 +1018,7 @@ def get_alignment_transmission_map(
 
 def get_std_transmission_map(
     psf: np.ndarray|str,
-    radial_bins: list[np.ndarray],
+    radial_masks: list[np.ndarray],
     n_sigmas: float = 5.0,
     symmetric = True,
 ):
@@ -975,7 +1028,7 @@ def get_std_transmission_map(
     which needs to be corrected for. This function returns the effective attenuation
     related to this effect.
     """
-    return np.ones_like(radial_bins[0])
+    return np.ones_like(radial_masks[0])
 
 
 

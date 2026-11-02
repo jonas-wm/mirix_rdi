@@ -42,8 +42,8 @@ from .pca_utils import apply_pca, get_pca_transmission_map
 # from .snr_utils_old import get_flux
 # from .snr_utils_old import get_morphology, get_badpix_morphology
 # from .snr_utils_old import get_alignment_transmission_map, get_meanval_transmission_map, get_std_transmission_map
-from .snr_utils import get_radial_bins, get_radial_profile, get_radial_profile_2D, nanmedstd, nanmeanclip
-from .snr_utils import get_snr, get_noise_map, get_signal_map, get_snr_correction, get_corrected_snr
+from .snr_utils import get_radial_masks, get_radial_profile, get_radial_profile_2D, nanmedstd, nanmeanclip
+from .snr_utils import get_stdperpix_map, get_snr, get_noise_map, get_signal_map, get_snr_correction, get_corrected_snr
 from .snr_utils import get_fluxlim_map, get_snr2flux, get_flux
 from .snr_utils import get_gaussian_kernel, get_aperture_kernel
 from .snr_utils import get_tsnr, get_neff
