@@ -213,6 +213,64 @@ def get_radial_profile_2D(r_arcsec:np.ndarray, profile_1d:np.ndarray, image_arra
     coords_2d = np.stack((XX, YY), axis=-1)  # shape (ny, nx, 2)
     return coords_2d, profile_2d
 
+# ============= #
+def get_stdperpix_map(
+    image_array2d: np.ndarray,
+    radial_bins: list[np.ndarray],
+    target_mask: np.ndarray|None = None,
+    nanmedstd_switch: int = 200
+) -> np.ndarray:
+    """
+    Estimates for each pixel the noise per pixel. 
+
+    Parameters
+    ----------
+    image_array2d : np.ndarray
+        2D array of the image. Noise will be estimated from the azimutal std in radial bins.
+    radial_bins : list[np.ndarray]
+        List of masks defining the radial bins. 
+    target_mask : np.ndarray, optional
+        When you compute an SNR map and you have an actual detection, the noise map will be overestimated
+        (because pixels are polluted by actual signal). To avoid this, you can provide a mask of the target
+        (1 where the target is, 0 elsewhere) and the noise will be estimated with those pixels masked out.
+    nanmedstd_switch : int, optional
+        Minimal number of pixels in the azimutal bin to use `nanmedstd` instead of `np.nanstd`. By default 200.
+        Internally, the code uses `nanmedstd` to compute the local noise estimate instead of `np.nanstd`. However, if the number of pixels
+        in the azimutal bin is very small, the uncertainty on `nanmedstd` is slightly different from the uncertainty on `np.nanstd`, and hence
+        a SNR defined with `nanmedstd` will exhibit heavier tails, and thus the N_sigma detection limits would need to be upscaled. Hence, we
+        have two options: use `nanmedstd` and upscale it, or use `np.nanstd` but be biased by the presence of astrophysical sources. The solution
+        is to use `nanstd` at small separations (there is quite little chance of having a source there) and `nanmedstd` at large separations (the annulus
+        is bigger, has more pixels, and thus the difference between `nanmedstd` and `nanstd` behavior is negligible).
+    
+    Returns
+    -------
+    np.ndarray
+        2D array of the noise per pixel, same shape as `image_array2d`.
+    """
+    # 1. Count the number of pixels in each bin
+    r, count_profile = get_radial_profile(
+        np.where(target_mask, np.nan, image_array2d),
+        aggregate_func=np.sum,
+    )
+
+    # 2. Compute the noise profile
+    r, std_profile = get_radial_profile(
+        np.where(target_mask, np.nan, image_array2d),
+        aggregate_func=np.nanstd,
+        bins = radial_bins
+    )
+    r, medstd_profile = get_radial_profile(
+        np.where(target_mask, np.nan, image_array2d),
+        aggregate_func=nanmedstd,
+        bins = radial_bins
+    )
+
+    # 3. Choose the std profile based on the number of pixels in each bin
+    std_perpix_profile = np.where(count_profile < nanmedstd_switch, std_profile, medstd_profile)
+    _, std_perpix_map = get_radial_profile_2D(r, std_perpix_profile, image_array2d)
+
+    return std_perpix_map
+
 
 
 
@@ -411,7 +469,8 @@ def get_signal_map(
     image_array2d: np.ndarray,
     kernel: np.ndarray|str,
     inverse_weights: np.ndarray|None = None,
-    target_mask: np.ndarray|None = None
+    target_mask: np.ndarray|None = None,
+    subtract_mean: bool = True
 ) -> np.ndarray:
     """
     Computes the signal map of an image by convolving it with a kernel.
@@ -430,7 +489,11 @@ def get_signal_map(
         When you compute an SNR map and you have an actual detection, pixels might bias
         thz azimutal mean. To avoid this, you can provide a mask of the target
         (1 where the target is, 0 elsewhere) and the azimutal mean will be estimated with those pixels masked out.
-    
+    subtract_mean : bool, optional
+        Whether to subtract the azimutal mean from the image before computing the signal map. This can be helpfull
+        if the SNR map is biased for some reason. By default, True. Might however not be 100%
+        legit because of small sample statistics.
+        
     Returns
     -------
     np.ndarray
@@ -448,41 +511,39 @@ def get_signal_map(
     kernel = make_psf_odd(kernel)
 
     # 2. Subtract azimutal mean so that the final SNR is not biased
-    if target_mask is None:
-        target_mask = np.zeros_like(image_array2d, dtype=bool)
-    r, mean_profile = get_radial_profile(
-        np.where(target_mask, np.nan, image_array2d),
-        aggregate_func=nanmeanclip(), # or np.nanmedian for robustness
-        bin_size=5
-    )
-    _, mean_2d = get_radial_profile_2D(r, mean_profile, image_array2d)
-    image_array2d = image_array2d - mean_2d
+    if subtract_mean:
+        if target_mask is None:
+            target_mask = np.zeros_like(image_array2d, dtype=bool)
+        r, mean_profile = get_radial_profile(
+            np.where(target_mask, np.nan, image_array2d),
+            aggregate_func=nanmeanclip(), # or np.nanmedian for robustness
+        )
+        _, mean_2d = get_radial_profile_2D(r, mean_profile, image_array2d)
+        image_array2d = image_array2d - mean_2d
 
     # 3. Compute the weights
-    if inverse_weights is None:
-        inverse_weights = np.ones_like(image_array2d)
+    v = np.ones_like(image_array2d) if inverse_weights is None else inverse_weights
 
     # 4. Compute the signal map
-    signal_map = fftconvolve(image_array2d * inverse_weights, kernel, mode='same')
+    signal_map = fftconvolve(image_array2d / v, kernel, mode='same')
     return signal_map
 
 
 
 # ==================== #
 def get_noise_map(
-    image_array2d: np.ndarray,
+    stdperpix_map: np.ndarray,
     kernel: np.ndarray|str,
     inverse_weights: np.ndarray|None = None,
-    target_mask: np.ndarray|None = None,
-    nanmedstd_switch: int = 200
+    
 ) -> np.ndarray:
     """
     Computes the noise map of an image by convolving it with a kernel.
 
     Parameters
     ----------
-    image_array2d : np.ndarray
-        2D array of residuals (after PSF subtraction).
+    stdperpix_map : np.ndarray
+        2D array of the noise per pixel, computed from `get_stdperpix_map` for instance.
     kernel : np.ndarray or str
         2D kernel used for the noise estimation.
     inverse_weights : np.ndarray, optional
@@ -507,25 +568,11 @@ def get_noise_map(
     # 1. Get the kernel
     kernel = _get_kernel(kernel)
     kernel = make_psf_odd(kernel)
+    v = np.ones_like(stdperpix_map) if inverse_weights is None else inverse_weights
 
-    # 2. Subtract azimutal mean so that the final SNR is not biased
-    if target_mask is None:
-        target_mask = np.zeros_like(image_array2d, dtype=bool)
-    if inverse_weights is None:
-        inverse_weights = np.ones_like(image_array2d)
-
-    # 3. Count pixels in bins
-    r, radial_count = get_radial_profile(np.where(target_mask | np.isnan(image_array2d), 0, 1), aggregate_func=np.sum, bin_size = 3, bin_subdivision=3)
-
-    # 4. Get local noise estimates
-    r, radial_std = get_radial_profile(np.where(target_mask, np.nan, image_array2d), aggregate_func=np.nanstd, bin_size = 3, bin_subdivision=3)
-    r, radial_medstd = get_radial_profile(np.where(target_mask, np.nan, image_array2d), aggregate_func=nanmedstd, bin_size = 3, bin_subdivision=3)
-    radial_std = np.where(radial_count < nanmedstd_switch, radial_std, radial_medstd)
-    _, radial_std2d = get_radial_profile_2D(r, radial_std, image_array2d)
-
-    # 5. Compute the noise map
+    # 2. Compute the noise map
     noise_map = np.sqrt(
-        fftconvolve(inverse_weights * radial_std2d, kernel[::-1]**2, mode='same')
+        fftconvolve((stdperpix_map / v)**2, kernel[::-1]**2, mode='same')
     )
 
     return noise_map
@@ -578,8 +625,7 @@ def get_snr2flux(
         2D array of the conversion factor from SNR to flux, same shape as `image_array2d`.
     """
 
-    if inverse_weights is None:
-        inverse_weights = np.ones_like(noise_map)
+    v = np.ones_like(noise_map) if inverse_weights is None else inverse_weights
 
     # 1. Get the dilution and aperture correction factor
     psf = _get_kernel(psf)
@@ -591,7 +637,7 @@ def get_snr2flux(
     kernel = crop_to(kernel, min_shape)
     kp = kernel * psf
 
-    dilution_factor = fftconvolve(1/inverse_weights, kp, mode="same")
+    dilution_factor = fftconvolve(1/v, kp, mode="same")
 
     return noise_map / dilution_factor * scale
 
@@ -636,7 +682,7 @@ def get_neff(
     # check that masks are a disjoint union of the image
     assert np.all(np.sum(radial_bins, axis=0) == 1), "radial_bins must be a disjoint union of the image"
     
-    inverse_weights = np.ones_like(noise_map) if inverse_weights is None else inverse_weights
+    v = np.ones_like(noise_map) if inverse_weights is None else inverse_weights
 
     # 1. Compute the numerator
     numerator = noise_map**4
@@ -648,7 +694,7 @@ def get_neff(
         assert nu_g > 0, f"One of the masks is too small and has too few degrees of freedom ({nu_g}). Use bigger masks."
         denominator = denominator + fftconvolve(
             (
-                noise_map**2 / inverse_weights**2 / np.sqrt(nu_g) * mask
+                noise_map**2 / v**2 / np.sqrt(nu_g) * mask
             ), kernel[::-1]**2, mode='same'
         )**2
     
