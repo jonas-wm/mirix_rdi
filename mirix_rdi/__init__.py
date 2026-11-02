@@ -27,21 +27,27 @@ from .jwst_fits import JFits
 from .mast_wrapper import jwst_download, get_steps_dict
 
 # 7. PSF utils
-from .psf_utils import get_psf, get_psf_nrc
+from .psf_utils import get_psf, get_psf_nrc, make_psf_even, make_psf_odd
 
 # 8. RDI utils
 from .rdi_utils import apply_brdi, apply_mrdi, apply_wrdi
 from .pca_utils import apply_pca, get_pca_transmission_map
 
 # 9. SNR utils
-from .snr_utils import get_snr, get_snr_correction, get_corrected_snr
-from .snr_utils import get_radial_profile, get_radial_profile_2D, nanmedstd
-from .snr_utils import get_detlim_map, get_detlim_curve, flux2snr_factor
+# from .snr_utils_old import get_snr, get_snr_correction, get_corrected_snr
+# from .snr_utils_old import get_radial_profile, get_radial_profile_2D, nanmedstd
+# from .snr_utils_old import get_detlim_map, get_detlim_curve, flux2snr_factor
+# from .snr_utils_old import get_gaussian_kernel, get_aperture_kernel
+# from .snr_utils_old import get_small_sample_correction_map
+# from .snr_utils_old import get_flux
+# from .snr_utils_old import get_morphology, get_badpix_morphology
+# from .snr_utils_old import get_alignment_transmission_map, get_meanval_transmission_map, get_std_transmission_map
+from .snr_utils import get_radial_bins, get_radial_profile, get_radial_profile_2D, nanmedstd, nanmeanclip
+from .snr_utils import get_snr, get_noise_map, get_signal_map, get_snr_correction, get_corrected_snr
+from .snr_utils import get_fluxlim_map, get_snr2flux, get_flux
 from .snr_utils import get_gaussian_kernel, get_aperture_kernel
-from .snr_utils import get_small_sample_correction_map
-from .snr_utils import get_flux
-from .snr_utils import get_morphology, get_badpix_morphology
-from .snr_utils import get_alignment_transmission_map, get_meanval_transmission_map, get_std_transmission_map
+from .snr_utils import get_tsnr, get_neff
+
 
 # 10. Grid
 from .rgrid import RGrid, plot_image2d, plot_north_east, plot_radial_profile, make_gif

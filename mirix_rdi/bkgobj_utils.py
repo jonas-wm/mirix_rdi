@@ -1,6 +1,6 @@
 
 import numpy as np
-from .snr_utils import get_snr
+from .snr_utils_old import get_snr
 from scipy.ndimage import label
 
 # -------------------------- #

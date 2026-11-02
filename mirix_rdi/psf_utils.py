@@ -250,6 +250,60 @@ def get_psf_nrc(
     
 
 
+
+
+# --------------------- #
+# !-- PSF transform --! #
+# --------------------- #
+
+def make_psf_odd(psf: np.ndarray) -> np.ndarray:
+    """
+    Takes a PSF and makes it odd-sized by cropping
+    the last row and column if necessary and shifting
+    the image by half a pixel to center it, if necessary.
+
+    Notes
+    -----
+    `make_psf_even` and `make_psf_odd` are reciprocal functions.
+    """
+    assert psf.ndim == 2, "PSF must be a 2D array"
+    
+    dx, dy = 0,0
+
+    if psf.shape[0] % 2 == 0:
+        psf = psf[1:, :]
+        dy = 0.5
+    if psf.shape[1] % 2 == 0:
+        psf = psf[1:, :]
+        dx = 0.5
+    if dx != 0 or dy != 0:
+        psf = shift_image(psf, dx, dy)
+    return psf
+
+def make_psf_even(psf: np.ndarray) -> np.ndarray:
+    """
+    Takes a PSF and makes it even-sized by padding
+    a row and column of zeros if necessary and shifting
+    the image by half a pixel to center it, if necessary.
+
+    Notes
+    -----
+    `make_psf_even` and `make_psf_odd` are reciprocal functions.
+    """
+    assert psf.ndim == 2, "PSF must be a 2D array"
+    
+    dx, dy = 0,0
+
+    if psf.shape[0] % 2 != 0:
+        psf = np.pad(psf, ((1,0),(0,0)), mode='constant')
+        dy = -0.5
+    if psf.shape[1] % 2 != 0:
+        psf = np.pad(psf, ((0,0),(1,0)), mode='constant')
+        dx = -0.5
+    if dx != 0 or dy != 0:
+        psf = shift_image(psf, dx, dy)
+    return psf
+
     
     
 

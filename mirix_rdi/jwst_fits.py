@@ -2767,8 +2767,8 @@ class JFits:
         jf_residuals = self
         jf_residuals.toJy()
 
-        from .snr_utils import get_snr, get_snr_correction, get_corrected_snr
-        from .snr_utils import get_flux, get_detlim_map, get_small_sample_correction_map, get_radial_profile, get_detlim_curve
+        from .snr_utils_old import get_snr, get_snr_correction, get_corrected_snr
+        from .snr_utils_old import get_flux, get_detlim_map, get_small_sample_correction_map, get_radial_profile, get_detlim_curve
         from .fft_utils import shift_image
 
         # 0. Parse inputs
@@ -2990,7 +2990,7 @@ class JFits:
         """
         import matplotlib.pyplot as plt
         from .rgrid import plot_image2d, plot_radial_profile
-        from .snr_utils import nanmedstd, get_radial_profile
+        from .snr_utils_old import nanmedstd, get_radial_profile
 
 
 
