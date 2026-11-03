@@ -14,7 +14,7 @@ from .conversion_utils import arcsec2rad, rad2arcsec, convert_wm2m_to_jy, conver
 from .fft_utils import remove_bad_pixels, fill_nans_image
 from .fft_utils import shift_image, rotate_image, get_optimal_shift
 from .fft_utils import find_star_position, center_image, align_image
-from .fft_utils import crop_to
+from .fft_utils import crop_to, pad_to, adjust_to
 from .fft_utils import convolve_image, get_optimal_kernel
 from .fft_utils import apply_rdi, get_rdi_params
 
@@ -47,6 +47,7 @@ from .snr_utils import get_stdperpix_map, get_snr, get_noise_map, get_signal_map
 from .snr_utils import get_fluxlim_map, get_snr2flux, get_flux
 from .snr_utils import get_gaussian_kernel, get_aperture_kernel
 from .snr_utils import get_tsnr, get_neff
+from .snr_utils import get_noise_symcorr_map
 
 
 # 10. Grid

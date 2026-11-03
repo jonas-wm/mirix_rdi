@@ -7,7 +7,7 @@ from scipy.signal import fftconvolve
 from scipy.stats import median_abs_deviation
 from .psf_utils import get_psf, make_psf_even, make_psf_odd
 from oakley import *
-from .fft_utils import shift_image, crop_to
+from .fft_utils import shift_image, crop_to, pad_to
 from .rgrid import RGrid
 from scipy.stats import norm, t as student_t
 from typing import Literal
@@ -1047,3 +1047,78 @@ def get_badpix_morphology(
 
 ) -> np.ndarray:
     return
+
+
+
+
+
+# --------------------------- #
+# !-- Symmetry Correction --! #
+# --------------------------- #
+
+def get_noise_symcorr_map(
+    stdperpix_map: np.ndarray,
+    kernel: np.ndarray|str,
+    inverse_weights: np.ndarray|None = None,
+    max_r_pix: float|None = None
+) -> np.ndarray:
+    """
+    The function `get_noise_map` assumes that the pixels are uncorrelated.
+    However, in practice, we sometimes have symmetric residuals due to a speckle
+    mitigation step. Symmetric pixels are 100% correlated, and if the kernel,
+    during the computation of the signal, falls on pixels on both sides of the
+    center of the image, the noise will be underestimated (so this is only an issue
+    at small separations). This function compute a correction that needs to be added
+    to the noise map to account for this effect in the SNR definition.
+
+    Parameters
+    ----------
+    stdperpix_map : np.ndarray
+        2D array of the noise per pixel, computed from `get_stdperpix_map`.
+    kernel : np.ndarray or str
+        2D kernel used for the signal estimation.
+    inverse_weights : np.ndarray, optional
+        2D array used to weight the image, downweighting pixels with higher noise for instance.
+    max_r_pix : float, optional
+        Maximum radius (in pixels) to apply the correction. Beyond this radius, the correction will be set to 0.
+       This should roughly correspond to size from which the kernel squared is effectively zero.
+       If None, will be set to the maximum radius when the kernel squared is > 0.
+    """
+    assert stdperpix_map.shape[0]%2 == 0 and stdperpix_map.shape[1]%2 == 0, "stdperpix_map must have even shape (otherwise you cant apply symmetry anyway)."
+
+    # 1. Get the kernel and the mask
+    kernel = _get_kernel(kernel)
+    kernel = make_psf_even(kernel)
+
+    try:
+        kernel = pad_to(kernel, stdperpix_map.shape)
+    except ValueError:
+        raise ValueError(f"Unable to pad kernel of shape {kernel.shape} to stdperpix_map of shape {stdperpix_map.shape}. Please provide a kernel that is smaller than the image and has the same parity, or even better the same shape.")
+    
+    rgrid = RGrid.from_image(kernel).to_pixel()
+    if max_r_pix is None:
+        max_r_pix = np.max(rgrid.rr[kernel**2 / (kernel**2).max() > 1e-3])
+    mask = rgrid.rr <= max_r_pix
+
+    # 2. Compute the correction map
+    v = np.ones_like(stdperpix_map) if inverse_weights is None else inverse_weights
+    xx = rgrid.xx[mask]
+    yy = rgrid.yy[mask]
+    corrections = []
+
+    for dx, dy in zip(xx, yy):
+        # > a. Compute shifted kernel
+        kernel_shifted = shift_image(kernel, dx=dx, dy=dy) # k_r(u)  = k(r-u)
+        kernel_shifted_opposite = shift_image(kernel[::-1, ::-1], dx=-dx, dy=-dy) # k'_r(u) = k(r+u)
+        # > b. Compute the correction
+        correction = np.sum(
+            kernel_shifted * kernel_shifted_opposite * stdperpix_map**2 / v**2
+        )
+        corrections.append(correction)
+    
+    # 3. Fill the correction map
+    correction_map = np.zeros_like(stdperpix_map)
+    correction_map[mask] = corrections
+
+    return np.sqrt(correction_map)
+    

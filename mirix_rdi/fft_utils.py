@@ -488,21 +488,80 @@ def crop_to(image_array2d: np.ndarray, shape:tuple[int]) -> np.ndarray:
         else:
             shape = shape.shape[-2:]
 
-    ny, nx = image_array2d.shape[-2:]
-    sy, sx = shape
+    assert (image_array2d.shape[-1] % 2) == (shape[-1] % 2) and (image_array2d.shape[-2] % 2) == (shape[-2] % 2), f"Desired shape must have the same parity as the input image shape! Got {shape} and {image_array2d.shape[-2:]}"
 
-    assert sy <= ny and sx <= nx, f"Desired shape must be smaller than the input image shape! Got {shape} and {image_array2d.shape[-2:]}"
-    assert sy % 2 == ny % 2 and sx % 2 == nx % 2, f"Desired shape must have the same parity as the input image shape! Got {shape} and {image_array2d.shape[-2:]}"
+    x_start = (image_array2d.shape[-1] - shape[-1]) // 2
+    x_end = x_start + shape[-1]
+    y_start = (image_array2d.shape[-2] - shape[-2]) // 2
+    y_end = y_start + shape[-2]
 
-    cy, cx = ny // 2, nx // 2
-    hy, hx = sy // 2, sx // 2
+    if x_start < 0:
+        x_start = 0
+        x_end = shape[-1]+1
+    if y_start < 0:
+        y_start = 0
+        y_end = shape[-2]+1
 
-    return image_array2d[
-        ...,
-        cy - hy : cy + hy + (sy % 2),
-        cx - hx : cx + hx + (sx % 2)
-    ]
+    return image_array2d[..., y_start:y_end, x_start:x_end]
 
+
+def pad_to(image_array2d: np.ndarray, shape:tuple[int], fill_value:float = 0) -> np.ndarray:
+    """
+    Pad a 2D image to a given shape, centered on the image center.
+
+    Parameters
+    ----------
+    image_array2d : np.ndarray
+        2D array representing the image to be padded. Can actually be any shape, and the last two dimensions will be considered as the 2D image dimensions.
+    shape : tuple[int]
+        Desired shape of the output image (ny, nx). Must be larger than the input image shape, and respect
+        the same parity (even or odd) as the input image shape, for each dimension.
+        Shape can also be given as an integer (square shape) or a numpy array.
+    fill_value : float, optional
+        Value to fill in the padded pixels. Default is 0.
+    
+    Returns
+    -------
+    np.ndarray
+        Padded image as a 2D array.
+    """
+    if isinstance(shape, int):
+        shape = (shape, shape)
+    if isinstance(shape, np.ndarray):
+        if shape.ndim < 2 and shape.size == 2:
+            shape = tuple(shape.flatten()) # provided input is a shape
+        else:
+            shape = shape.shape[-2:]
+            
+    # 1. Check inputs
+    assert image_array2d.ndim >= 2, "Image must have at least 2 dimensions"
+    # check parity
+    assert (image_array2d.shape[-1] % 2) == (shape[-1] % 2), f"Image width {image_array2d.shape[-1]} and grid width {shape[-1]} must have the same parity"
+    assert (image_array2d.shape[-2] % 2) == (shape[-2] % 2), f"Image height {image_array2d.shape[-2]} and grid height {shape[-2]} must have the same parity"
+
+    # 2. Compute padding sizes
+    x_pad_left = (shape[-1] - image_array2d.shape[-1]) // 2
+    x_pad_right = shape[-1] - image_array2d.shape[-1] - x_pad_left
+    y_pad_top = (shape[-2] - image_array2d.shape[-2]) // 2
+    y_pad_bottom = shape[-2] - image_array2d.shape[-2] - y_pad_top
+
+    if x_pad_left < 0:
+        x_pad_left = 0
+        x_pad_right = 0
+    if y_pad_top < 0:
+        y_pad_top = 0
+        y_pad_bottom = 0
+    
+    # 3. Pad the image
+    return np.pad(image_array2d, ((0, 0),) * (image_array2d.ndim - 2) + ((y_pad_top, y_pad_bottom), (x_pad_left, x_pad_right)), mode='constant')
+
+
+def adjust_to(image_array2d: np.ndarray, shape:tuple[int], fill_value:float = 0) -> np.ndarray:
+    """
+    Applies successively `crop_to` and `pad_to` so that the image
+    has the desired shape, centered on the image center.
+    """
+    return pad_to(crop_to(image_array2d, shape), shape, fill_value=fill_value)
 
 
 
