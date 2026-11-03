@@ -5,7 +5,7 @@ from scipy.optimize import curve_fit
 import copy
 from oplanet import SFilter
 from .psf_utils import get_psf
-from .snr_utils_old import get_radial_profile
+from .snr_utils import get_radial_profile
 from .fft_utils import apply_rdi
 
 class DetlimShaper:

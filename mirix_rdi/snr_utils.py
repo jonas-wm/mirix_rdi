@@ -1207,7 +1207,7 @@ def get_snr_analysis(
         - "flux_lower_map": 2D array of the lower flux limit map.
         - "fluxlim_map": 2D array of the upper flux limit map. Equivalent to "flux_upper_map" but for 5 sigmas instead of 1.
         - "detlim_map": 2D array of the upper flux limit map. Does not take into account the measured SNR.
-        - "detlim_profile_radii": 1D array of the radii of the detection limit profile.
+        - "detlim_profile_radii": 1D array of the radii of the detection limit profile, in pixels.
         - "detlim_profile_values": 1D array of the values of the detection limit profile.
         - "n_sigmas": float, the number of standard deviations for the detection limit.
         - "scale": float, the scale factor used to correct the SNR map.
@@ -1329,7 +1329,8 @@ def get_snr_analysis(
         detlim_map,
         aggregate_func=np.nanmedian,
         bins=bins,
-        bin_center_func=bin_center_func
+        bin_center_func=bin_center_func,
+        pixel2arcsec=1
     )
 
     # 9. Build the output dictionnary
