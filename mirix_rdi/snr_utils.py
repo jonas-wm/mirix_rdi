@@ -76,7 +76,7 @@ def nanmeanclip(q: float = 0.1) -> callable:
 # ============= #
 def get_radial_masks(
     image_array2d: np.ndarray,
-    bin_size: float = 2,
+    bin_size: float = 1,
     bin_subdivision: int = 1,
     stop_at_edge: bool = True
 ) -> list[np.ndarray]:
@@ -246,6 +246,7 @@ def get_stdperpix_map(
     target_mask: np.ndarray|None = None,
     nanmedstd_switch: int = 200,
     interpolation: None|Literal["linear", "nearest", "zero", "slinear", "quadratic", "cubic"] = None,
+    bin_center_func: callable = np.median
 ) -> np.ndarray:
     """
     Estimates for each pixel the noise per pixel. 
@@ -273,6 +274,9 @@ def get_stdperpix_map(
         std and radius per mask, then interpolates the std to all pixels depending on
         their radius. If None, uses the masks instead and sets the std of each pixel to
         be the std of the mask it belongs to.
+    bin_center_func : callable, optional
+        Decides how to compute the representative radius for each bin. Default is np.median, but a more conservative choice
+        would be np.max. Takes a 1D array of the radii of the pixels in the bin and returns a single value.
     
     Returns
     -------
@@ -299,7 +303,7 @@ def get_stdperpix_map(
         aggregate_func=np.sum,
         pixel2arcsec=1,
         bins = radial_masks,
-        bin_center_func = np.max
+        bin_center_func = bin_center_func
     )
 
     # 2. Compute the noise profile
@@ -307,14 +311,14 @@ def get_stdperpix_map(
         np.where(target_mask, np.nan, image_array2d),
         aggregate_func=lambda x: np.nanstd(x, ddof=1),
         bins = radial_masks,
-        bin_center_func = np.max,
+        bin_center_func = bin_center_func,
         pixel2arcsec=1
     )
     r, medstd_profile = get_radial_profile(
         np.where(target_mask, np.nan, image_array2d),
         aggregate_func=nanmedstd,
         bins = radial_masks,
-        bin_center_func = np.max,
+        bin_center_func = bin_center_func,
         pixel2arcsec=1
     )
 
@@ -632,7 +636,6 @@ def get_noise_map(
 
 
 
-
 # ----------------------- #
 # !-- Flux conversion --! #
 # ----------------------- #
@@ -701,7 +704,7 @@ def get_snr2flux(
 # -------------------------- #
 
 def get_neff(
-    noise_map: np.ndarray,
+    stdperpix_map: np.ndarray,
     kernel: np.ndarray|str,
     radial_masks: list[np.ndarray],
     inverse_weights: np.ndarray|None = None,
@@ -713,8 +716,8 @@ def get_neff(
 
     Parameters
     ----------
-    noise_map : np.ndarray
-        2D array of the noise map, computed from `get_noise_map`.
+    stdperpix_map : np.ndarray
+        2D array of the noise per pixel, computed from `get_stdperpix_map`.
     kernel : np.ndarray or str
         2D kernel used for the signal estimation.
     radial_masks : list[np.ndarray]
@@ -730,24 +733,26 @@ def get_neff(
     kernel = make_psf_odd(kernel)
     assert len(radial_masks) > 0, "radial_masks must be a list of masks"
     assert all(isinstance(mask, np.ndarray) for mask in radial_masks), "radial_masks must be a list of masks"
-    assert all(mask.shape == noise_map.shape for mask in radial_masks), "all masks must have the same shape as noise_map"
+    assert all(mask.shape == stdperpix_map.shape for mask in radial_masks), "all masks must have the same shape as noise_map"
     assert all(np.sum(mask) > 1 for mask in radial_masks), "all masks must have at least 2 pixels"
     # check that masks are a disjoint union of the image
     assert np.all(np.sum(radial_masks, axis=0) == 1), "radial_masks must be a disjoint union of the image"
     
-    v = np.ones_like(noise_map) if inverse_weights is None else inverse_weights
+    v = np.ones_like(stdperpix_map) if inverse_weights is None else inverse_weights
 
     # 1. Compute the numerator
-    numerator = noise_map**4
+    numerator = get_noise_map(
+        stdperpix_map, kernel, v
+    )**4 # no it is ^2 because there is a sqrt in noise map
 
     # 2. Compute the denominator
-    denominator = np.zeros_like(noise_map)
+    denominator = np.zeros_like(numerator)
     for mask in radial_masks:
         nu_g = np.sum(mask) / npix_per_neff - 1  # degrees of freedom
         assert nu_g > 0, f"One of the masks is too small and has too few degrees of freedom ({nu_g}). Use bigger masks."
         denominator = denominator + fftconvolve(
             (
-                noise_map**2 / v**2 / np.sqrt(nu_g) * mask
+                stdperpix_map**2 / v**2 / np.sqrt(nu_g) * mask
             ), kernel[::-1]**2, mode='same'
         )**2
     
@@ -777,6 +782,7 @@ def get_tsnr(
         2D array of SNR values corrected for small sample statistics, same shape as `snr_map`.
         Pixels truly follow a gaussian distribution this time.
     """
+    # compute the t-distribution SNR map
     tsnr_map = np.sign(snr_map) * norm.isf(
         student_t.sf(np.abs(snr_map), neff_map)
     )
