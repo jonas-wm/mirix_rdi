@@ -88,7 +88,7 @@ def get_radial_masks(
     image_array2d : np.ndarray
         2D array of the image. Unused here but used to get the shape of the image.
     bin_size : float, optional
-        Size of the radial bins in pixels. Default is 2 pixels.
+        Size of the radial bins in pixels. Default is 1 pixel.
     bin_subdivision : int, optional
         If this number is greater than 1, bins will overlap. For instance, if bin_size=2
         and bin_subdivision=2, the bins will be [0, 2], [1, 3], [2, 4], etc. Default is 1 (no overlap).
@@ -128,7 +128,7 @@ def get_radial_profile(
     image_array2d: np.ndarray,
     aggregate_func: callable = nanmedstd,
     pixel2arcsec: float = 0.11,
-    bins: list[np.ndarray]|tuple[float, int] = (2, 1),
+    bins: list[np.ndarray]|tuple[float, int] = (1, 1),
     bin_center_func: callable = np.median
 ):
     """
@@ -149,7 +149,7 @@ def get_radial_profile(
     bins : list[np.ndarray] or tuple[float, int], optional
         If a list of masks is provided, those will be used to define the radial bins.
         If a tuple is provided, it should contain (bin_size, bin_subdivision). See `get_radial_masks`
-        for more information on how the bins are defined. By default, (2, 1) is used.
+        for more information on how the bins are defined. By default, (1, 1) is used.
     bin_center_func : callable, optional
         Function to compute the representative radius of each bin (default is `np.median`). Must take a 1D
         array as input and return a single value.
@@ -1023,30 +1023,69 @@ def get_alignment_transmission_map(
 
 
 def get_std_transmission_map(
+    image_array2d: np.ndarray,
     psf: np.ndarray|str,
-    radial_masks: list[np.ndarray],
+    bins: list[np.ndarray]|tuple[float, int] = (1, 1),
     n_sigmas: float = 5.0,
-    symmetric = True,
+    symmetric = True
 ):
     """
     The presence of a PSF will increase the azimutal standard deviation, and hence
     the noise map, leading to a lwoer SNR and an effective attenuation of the companion flux,
     which needs to be corrected for. This function returns the effective attenuation
     related to this effect.
+
+    Parameters
+    ----------
+    image_array2d : np.ndarray
+        2D array representing the image. From this image, the number of pixels
+        per annulus is computed.
+    psf_or_filter : np.ndarray or str
+        The PSF kernel used for the convolution in the SNR calculation. Used for predicting
+        PSF dilution and PSF std contribution in annulus.
+        Providing filter name is better.
+    n_sigmas : int, optional
+        The number of sigmas for the detection limit. By default 5.
+
+    Returns
+    -------
+    np.ndarray
+        2D array representing the effective attenuation of the companion flux due to the presence of a
+        PSF in the image, which increases the azimutal standard deviation and hence the noise map.
+
+    Notes
+    -----
+    This function can start to diverge at very small separations, and this is completly expected.
+    THe impact of the presence of a PSF on azimutal noise explodes faster (x^2 instead of x)
+    than the signal.
     """
-    return np.ones_like(radial_masks[0])
+    # 1. Compute the number of pixels in each annulus
+    r, count_profile = get_radial_profile(
+        np.ones_like(image_array2d, dtype=float),
+        aggregate_func=np.sum,
+        bins=bins
+    )
+
+    # 2. Find how much flux of the PSF falls in each annulus
+    companion_psf = _get_kernel(psf)
+    companion_inmask_var = []
+    for _r in r:
+        mask_1pix = RGrid.from_image(companion_psf).to_pixel().mask(
+            r_min=_r-0.5, r_max=_r+0.5, x_offset=-_r,
+            x_min=0 if symmetric else None
+        ) # shift the mask instead of the PSF, faster
+        companion_inmask_var.append(np.var(companion_psf[mask_1pix]))
+
+    companion_inmask_var = np.array(companion_inmask_var)
+    _, companion_inmask_var = get_radial_profile_2D(r, companion_inmask_var, image_array2d, pixel2arcsec=1)
+    dilution_factor_squared = np.sum(companion_psf**2)
+
+    return np.sqrt(
+        1 - (n_sigmas**2) * (companion_inmask_var / dilution_factor_squared)
+    )
 
 
 
-# ------------------ #
-# !-- Morphology --! #
-# ------------------ #
-
-def get_badpix_morphology(
-    image_array2d: np.ndarray,
-
-) -> np.ndarray:
-    return
 
 
 

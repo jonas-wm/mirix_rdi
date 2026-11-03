@@ -660,7 +660,7 @@ def get_detlim_map(
             )
         elif method == "bayesian":
             out = A_1sigma * (
-                
+                # something disappeared here, oups
             )
         else:
             pass
@@ -901,8 +901,7 @@ def get_morphology(
 
 def get_badpix_morphology(
     image_array2d: np.ndarray,
-    psf_or_filter:np.ndarray|str,
-    weights: np.ndarray | bool | None = True
+    psf_or_filter:np.ndarray|str
 ):
     """
     Checks for bad pixels who might generate a PSF signature.
@@ -922,6 +921,7 @@ def get_badpix_morphology(
         2D array representing the morphology metric map of the image. High deviations from zero indicate
         that the source is not PSF-shaped, and might be a bad pixel.
     """
+    weights = True
     # 1. Get the PSF kernel
     psf_kernel = _get_kernel(psf_or_filter)
 
