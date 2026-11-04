@@ -509,7 +509,7 @@ def get_signal_map(
     v = np.ones_like(image_array2d) if inverse_weights is None else inverse_weights
 
     # 4. Compute the signal map
-    signal_map = fftconvolve(image_array2d / v, kernel, mode='same')
+    signal_map = fftconvolve(image_array2d / v, kernel[::-1, ::-1], mode='same')
     return signal_map
 
 
@@ -555,7 +555,7 @@ def get_noise_map(
 
     # 2. Compute the noise map
     noise_map = np.sqrt(
-        fftconvolve((stdperpix_map / v)**2, kernel[::-1]**2, mode='same')
+        fftconvolve((stdperpix_map / v)**2, kernel[::-1, ::-1]**2, mode='same')
     )
 
     return noise_map
@@ -621,7 +621,7 @@ def get_snr2flux(
     kernel = crop_to(kernel, min_shape)
     kp = kernel * psf
 
-    dilution_factor = fftconvolve(1/v, kp, mode="same")
+    dilution_factor = fftconvolve(1/v, kp[::-1, ::-1], mode="same")
 
     return noise_map / dilution_factor * scale
 
@@ -683,7 +683,7 @@ def get_neff(
         denominator = denominator + fftconvolve(
             (
                 stdperpix_map**2 / v**2 / np.sqrt(nu_g) * mask
-            ), kernel[::-1]**2, mode='same'
+            ), kernel[::-1, ::-1]**2, mode='same'
         )**2
     
     return numerator / denominator
@@ -1221,6 +1221,8 @@ def get_snr_analysis(
     the attenuation of the source due to the alignment step and higher noise due to the presence of a PSF in the image.
     """
     # 1. Parse inputs
+    kernel = _get_kernel(kernel)
+    kernel = make_psf_odd(kernel)
     v = np.ones_like(image_array2d) if inverse_weights is None else inverse_weights
     if companion_psf is None:
         companion_psf = kernel / np.sum(kernel)
@@ -1232,7 +1234,7 @@ def get_snr_analysis(
         target_mask = np.zeros_like(image_array2d, dtype=bool)
 
     # 2. Get the radial bins
-    radial_masks = get_radial_masks(image_array2d, bin_size=bins[0], n_bins=bins[1])
+    radial_masks = get_radial_masks(image_array2d, bin_size=bins[0], bin_subdivision=bins[1])
     
     # 3. Compute the signal map
     signal_map = get_signal_map(
@@ -1247,7 +1249,6 @@ def get_snr_analysis(
     stdperpix_map = get_stdperpix_map(
         image_array2d,
         radial_masks=radial_masks,
-        inverse_weights=v,
         target_mask=target_mask,
         nanmedstd_switch=nanmedstd_switch,
         interpolation=interpolation,

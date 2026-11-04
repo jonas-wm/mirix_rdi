@@ -50,6 +50,8 @@ from .snr_utils import get_tsnr, get_neff
 from .snr_utils import get_noise_symcorr_map
 from .snr_utils_old import get_badpix_morphology
 
+from .snr_utils import get_snr_analysis, get_wsnr, get_wtsnr, get_wdetlim_map, get_wflux_map
+
 
 # 10. Grid
 from .rgrid import RGrid, plot_image2d, plot_north_east, plot_radial_profile, make_gif
