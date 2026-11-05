@@ -613,6 +613,7 @@ def get_snr2flux(
 
     # 1. Get the dilution and aperture correction factor
     psf = _get_kernel(psf)
+    psf = make_psf_odd(psf)
     kernel = _get_kernel(kernel)
     kernel = make_psf_odd(kernel)
     # make sure thay have the same shape
@@ -715,7 +716,7 @@ def get_tsnr(
     """
     # compute the t-distribution SNR map
     tsnr_map = np.sign(snr_map) * norm.isf(
-        student_t.sf(np.abs(snr_map), neff_map)
+        student_t.sf(np.abs(snr_map), df=neff_map)
     )
     # whenver ther eis a nan, replace by the inital map (this might happen for very high or very low snr)
     tsnr_map = np.where(np.isnan(tsnr_map), snr_map, tsnr_map)
@@ -727,7 +728,8 @@ def get_fluxlim_map(
     snr_map: np.ndarray,
     neff_map: np.ndarray,
     snr2flux_map: np.ndarray,
-    n_sigmas: float = 5.0
+    n_sigmas: float = 5.0,
+    method: Literal["bayesian", "frequentist"] = "bayesian"
 ) -> np.ndarray:
     """
     Calculates the N_sigma upper limit on the flux at each pixel, taking into account
@@ -755,10 +757,28 @@ def get_fluxlim_map(
     If you want detection limits instead of upper limits, put an `snr_map` of 0.
     """
     alpha = norm.sf(n_sigmas) # significance level
-    return snr2flux_map * student_t.isf(
-        alpha * student_t.cdf(snr_map, neff_map),
-        neff_map
-    )
+
+    if method == "bayesian":
+        return snr2flux_map * (
+            snr_map + student_t.isf(
+                alpha * student_t.cdf(snr_map, df=neff_map),
+                df=neff_map
+            )
+        )
+    elif method == "frequentist":
+        return snr2flux_map * (
+            # snr_map + student_t.ppf(
+            #     norm.isf(alpha),
+            #     df=neff_map
+            # )
+            snr_map + student_t.isf(
+                alpha,
+                df=neff_map
+            )
+        )
+
+    else:
+        raise ValueError(f"Invalid method: {method}. Must be 'bayesian' or 'frequentist'.")
 
 
 # ========================== #
@@ -1444,6 +1464,7 @@ def get_wtsnr(
 
 # =================== #
 def get_wdetlim_map(
+    which: Literal["fluxlim", "detlim"],
     # 1. Shared parameters
     image_array2d: np.ndarray,
     kernel: np.ndarray|str,
@@ -1487,7 +1508,7 @@ def get_wdetlim_map(
         neff=neff,
         companion_psf=companion_psf,
         n_sigmas=n_sigmas
-     )["detlim_map"]
+     )[f"{which}_map"]
 
 
 def get_wflux_map(

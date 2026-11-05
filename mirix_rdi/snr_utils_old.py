@@ -226,7 +226,7 @@ def get_noise_map(
         target_mask = np.zeros_like(image_array2d, dtype=bool)
     
     # 1. Get kernel
-    psf = _get_kernel(psf_or_filter)
+    psf = _get_kernel(psf_or_filter)[::-1, ::-1]
 
     # 2. Count number of pixels in bins
     r, rp_count = get_radial_profile(np.where(target_mask | np.isnan(image_array2d), 0, 1), aggregate_func=np.sum, bin_size = 3, bin_subdivision=3)
@@ -305,7 +305,7 @@ def get_signal_map(
         target_mask = np.zeros_like(image_array2d, dtype=bool)
     
     # 1. Get kernel
-    psf = _get_kernel(psf_or_filter)
+    psf = _get_kernel(psf_or_filter)[::-1, ::-1]
 
     # 2. Subtract azimutal mean
     r, mean_profile = get_radial_profile(
@@ -522,7 +522,7 @@ def flux2snr_factor(
     ```
     """
     # 1. Get kernel
-    psf = _get_kernel(psf_or_filter)
+    psf = _get_kernel(psf_or_filter)[::-1, ::-1]
 
     # 2. Get the weights for the variance-weighted convolution
     if weights is None or weights is False:
