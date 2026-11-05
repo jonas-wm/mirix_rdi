@@ -12,6 +12,7 @@ from .rgrid import RGrid
 from scipy.stats import norm, t as student_t
 from typing import Literal
 from scipy.interpolate import interp1d
+from .snr_analysis import SNRAnalysis
 
 
 # ------------- #
@@ -1150,7 +1151,7 @@ def get_snr_analysis(
     # 6. Detection limit parameters
     companion_psf: np.ndarray|str = None,
     n_sigmas: float = 5.0
-) -> dict:
+) -> SNRAnalysis:
     """
     Wrapper function saving stuff through the computation of SNR maps and detection
     limits for a given residual image.
@@ -1207,32 +1208,11 @@ def get_snr_analysis(
         and without small sample statistics, you can disable them by putting a huge number here (like 1e4).
     n_sigmas : float, optional
         Number of standard deviations for the detection limit. Default is 5.0.
-    
         
     Returns
     -------
-    dict
-        A dictionary containing the following keys:
-        - "signal_map": 2D array of the signal map.
-        - "stdperpix_map": 2D array of the noise per pixel map.
-        - "noise_map": 2D array of the noise map.
-        - "snr_map": 2D array of the SNR map.
-        - "snr_map_corrected": 2D array of the corrected SNR map.
-        - "neff_map": 2D array of the effective number of independant samples map.
-        - "tsnr_map": 2D array of the SNR map corrected for small sample statistics.
-        - "target_snr": float, the maximum SNR in the target mask (or in the whole image if no target mask is provided).
-        - "snr2flux_map": 2D array of the conversion factor from SNR to flux map.
-        - "flux_map": 2D array of the flux map.
-        - "flux_upper_map": 2D array of the upper flux limit map.
-        - "flux_lower_map": 2D array of the lower flux limit map.
-        - "fluxlim_map": 2D array of the upper flux limit map. Equivalent to "flux_upper_map" but for 5 sigmas instead of 1.
-        - "detlim_map": 2D array of the upper flux limit map. Does not take into account the measured SNR.
-        - "detlim_profile_radii": 1D array of the radii of the detection limit profile, in pixels.
-        - "detlim_profile_values": 1D array of the values of the detection limit profile.
-        - "n_sigmas": float, the number of standard deviations for the detection limit.
-        - "scale": float, the scale factor used to correct the SNR map.
-        - "offset": float, the offset used to correct the SNR map.
-        - "symmetric": bool, whether the image is symmetric or not.
+    SNRAnalysis
+        A named tuple containing pretty much everything that was computed along the way.
 
     Notes
     -----
@@ -1254,7 +1234,12 @@ def get_snr_analysis(
         target_mask = np.zeros_like(image_array2d, dtype=bool)
 
     # 2. Get the radial bins
-    radial_masks = get_radial_masks(image_array2d, bin_size=bins[0], bin_subdivision=bins[1])
+    if isinstance(bins, tuple):
+        radial_masks = get_radial_masks(image_array2d, bin_size=bins[0], bin_subdivision=bins[1])
+    else:
+        assert isinstance(bins, list), "bins should be a list of bin edges or a tuple of (bin_size, bin_subdivision)."
+        assert all(isinstance(mask, np.ndarray) for mask in bins), "bins should be a list of bin edges or a tuple of (bin_size, bin_subdivision)."
+        radial_masks = bins
     
     # 3. Compute the signal map
     signal_map = get_signal_map(
@@ -1286,7 +1271,10 @@ def get_snr_analysis(
             kernel,
             inverse_weights=v
         )
-        noise_map = np.sqrt(noise_map**2 + noise_symcorr_map**2)
+    else:
+        noise_symcorr_map = np.zeros_like(noise_map)
+    noise_map = np.sqrt(noise_map**2 + noise_symcorr_map**2)
+
     if npix_per_neff is None:
         npix_per_neff = 2 if symmetric else 1
 
@@ -1355,206 +1343,35 @@ def get_snr_analysis(
     )
 
     # 9. Build the output dictionnary
-    return {
-        "signal_map": signal_map,
-        "stdperpix_map": stdperpix_map,
-        "noise_map": noise_map,
-        "snr_map": snr_map,
-        "snr_map_corrected": snr_map_corrected,
-        "neff_map": neff_map,
-        "tsnr_map": tsnr_map,
-        "target_snr": target_snr,
-        "snr2flux_map": snr2flux_map,
-        "flux_map": flux_map,
-        "flux_upper_map": flux_upper_map,
-        "flux_lower_map": flux_lower_map,
-        "fluxlim_map": fluxlim_map,
-        "detlim_map": detlim_map,
-        "detlim_profile_radii": r,
-        "detlim_profile_values": detlim_profile,
-        "n_sigmas": n_sigmas,
-        "scale": scale,
-        "offset": offset,
-        "symmetric": symmetric
-    }
-    
-
-
-# ==================== #
-def get_wsnr(
-    # 1. Shared parameters
-    image_array2d: np.ndarray,
-    kernel: np.ndarray|str,
-    inverse_weights: np.ndarray|None = None,
-    target_mask: np.ndarray|None = None,
-    # 2. Signal parameters
-    subtract_mean: bool = True,
-    symmetric: bool|None = None,
-    # 3. Noise parameters
-    bins: list[np.ndarray]|tuple[float, int] = (1, 1),
-    nanmedstd_switch: int = 200,
-    interpolation:Literal['linear', 'nearest', 'quadratic', 'cubic']|None = None,
-    bin_center_func:callable = np.median,
-    # 4. SNR parameters
-    correct_snr: bool = True
-):
-    """
-    Wrapper function that computes the SNR for a given residual image, without taking into
-    account small sample statistics.
-
-    See `get_snr_analysis` for a description of the parameters.
-    """
-    return get_snr_analysis(
+    return SNRAnalysis(
+        snr_map=snr_map,
+        scale=scale,
+        offset=offset,
+        stdperpix_map=stdperpix_map,
+        noise_map=noise_map,
+        noise_symcorr_map=noise_symcorr_map,
+        neff_map=neff_map,
+        tsnr_map=tsnr_map,
+        snr2flux_map=snr2flux_map,
+        fluxlim_map=fluxlim_map,
+        flux_map=flux_map,
+        flux_upper_map=flux_upper_map,
+        flux_lower_map=flux_lower_map,
+        snr_val=np.max(snr_map_corrected[target_mask]) if np.any(target_mask) else np.max(snr_map_corrected),
+        tsnr_val=target_snr,
+        r=r,
+        detlim_curve=detlim_profile,
         image_array2d=image_array2d,
         kernel=kernel,
-        inverse_weights=inverse_weights,
+        inverse_weights=v,
         target_mask=target_mask,
         subtract_mean=subtract_mean,
         symmetric=symmetric,
-        bins=bins,
+        radial_masks=radial_masks,
         nanmedstd_switch=nanmedstd_switch,
         interpolation=interpolation,
-        bin_center_func=bin_center_func,
-        correct_snr=correct_snr,
-    )["snr_map_corrected"]
-
-# ==================== #
-def get_wtsnr(
-    # 1. Shared parameters
-    image_array2d: np.ndarray,
-    kernel: np.ndarray|str,
-    inverse_weights: np.ndarray|None = None,
-    target_mask: np.ndarray|None = None,
-    # 2. Signal parameters
-    subtract_mean: bool = True,
-    symmetric: bool|None = None,
-    # 3. Noise parameters
-    bins: list[np.ndarray]|tuple[float, int] = (1, 1),
-    nanmedstd_switch: int = 200,
-    interpolation:Literal['linear', 'nearest', 'quadratic', 'cubic']|None = None,
-    bin_center_func:callable = np.median,
-    # 4. SNR parameters
-    correct_snr: bool = True,
-    # 5. Small sample statistics parameters
-    npix_per_neff: float = None,
-    neff: float|None = None,
-):
-    """
-    Wrapper function that computes the SNR for a given residual image, taking into
-    account small sample statistics.
-
-    See `get_snr_analysis` for a description of the parameters.
-    """
-    return get_snr_analysis(
-        image_array2d=image_array2d,
-        kernel=kernel,
-        inverse_weights=inverse_weights,
-        target_mask=target_mask,
-        subtract_mean=subtract_mean,
-        symmetric=symmetric,
-        bins=bins,
-        nanmedstd_switch=nanmedstd_switch,
-        interpolation=interpolation,
-        bin_center_func=bin_center_func,
-        correct_snr=correct_snr,
         npix_per_neff=npix_per_neff,
-        neff=neff,
-    )["tsnr_map"]
-
-
-# =================== #
-def get_wdetlim_map(
-    which: Literal["fluxlim", "detlim"],
-    # 1. Shared parameters
-    image_array2d: np.ndarray,
-    kernel: np.ndarray|str,
-    inverse_weights: np.ndarray|None = None,
-    target_mask: np.ndarray|None = None,
-    # 2. Signal parameters
-    subtract_mean: bool = True,
-    symmetric: bool|None = None,
-    # 3. Noise parameters
-    bins: list[np.ndarray]|tuple[float, int] = (1, 1),
-    nanmedstd_switch: int = 200,
-    interpolation:Literal['linear', 'nearest', 'quadratic', 'cubic']|None = None,
-    bin_center_func:callable = np.median,
-    # 4. SNR parameters
-    correct_snr: bool = True,
-    # 5. Small sample statistics parameters
-    npix_per_neff: float = None,
-    neff: float|None = None,
-    # 6. Detection limit parameters
-    companion_psf: np.ndarray|str = None,
-    n_sigmas: float = 5.0
-):
-    """
-    Wrapper function that computes the detection limit for a given residual image, taking into account small sample statistics.
-
-    See `get_snr_analysis` for a description of the parameters.
-    """
-    return get_snr_analysis(
-        image_array2d=image_array2d,
-        kernel=kernel,
-        inverse_weights=inverse_weights,
-        target_mask=target_mask,
-        subtract_mean=subtract_mean,
-        symmetric=symmetric,
-        bins=bins,
-        nanmedstd_switch=nanmedstd_switch,
-        interpolation=interpolation,
-        bin_center_func=bin_center_func,
-        correct_snr=correct_snr,
-        npix_per_neff=npix_per_neff,
-        neff=neff,
         companion_psf=companion_psf,
         n_sigmas=n_sigmas
-     )[f"{which}_map"]
-
-
-def get_wflux_map(
-    # 1. Shared parameters
-    image_array2d: np.ndarray,
-    kernel: np.ndarray|str,
-    inverse_weights: np.ndarray|None = None,
-    target_mask: np.ndarray|None = None,
-    # 2. Signal parameters
-    subtract_mean: bool = True,
-    symmetric: bool|None = None,
-    # 3. Noise parameters
-    bins: list[np.ndarray]|tuple[float, int] = (1, 1),
-    nanmedstd_switch: int = 200,
-    interpolation:Literal['linear', 'nearest', 'quadratic', 'cubic']|None = None,
-    bin_center_func:callable = np.median,
-    # 4. SNR parameters
-    correct_snr: bool = True,
-    # 5. Small sample statistics parameters
-    npix_per_neff: float = None,
-    neff: float|None = None,
-    # 6. Detection limit parameters
-    companion_psf: np.ndarray|str = None,
-):
-    """
-    Wrapper function that computes the flux map for a given residual image, taking into account small sample statistics.
-
-    See `get_snr_analysis` for a description of the parameters.
-    """
-    out = get_snr_analysis(
-        image_array2d=image_array2d,
-        kernel=kernel,
-        inverse_weights=inverse_weights,
-        target_mask=target_mask,
-        subtract_mean=subtract_mean,
-        symmetric=symmetric,
-        bins=bins,
-        nanmedstd_switch=nanmedstd_switch,
-        interpolation=interpolation,
-        bin_center_func=bin_center_func,
-        correct_snr=correct_snr,
-        npix_per_neff=npix_per_neff,
-        neff=neff,
-        companion_psf=companion_psf,
     )
-
-    return out["flux_map"], out["flux_upper_map"], out["flux_lower_map"]
     
-
