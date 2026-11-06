@@ -462,6 +462,20 @@ def align_image(reference_array2d:np.ndarray, image_array2d:np.ndarray, kernel:f
 # !-- Crop --! #
 # ------------ #
 
+def _get_shape_from(shape: tuple[int, int] | int | np.ndarray) -> tuple[int, int]:
+    if isinstance(shape, int):
+        return (shape, shape)
+    if isinstance(shape, np.ndarray):
+        if shape.ndim == 1:
+            shape = tuple(shape)
+        else:
+            shape = tuple(shape.shape)
+    if isinstance(shape, tuple):
+        assert len(shape) >= 2, f"Shape must be a tuple of at least 2 elements. Got {shape}."
+        return shape[-2:]
+    raise ValueError(f"Unxepected type for shape: {type(shape)}. Expected tuple, int, or numpy array.")
+
+
 def crop_to(image_array2d: np.ndarray, shape:tuple[int]) -> np.ndarray:
     """
     Crop a 2D image to a given shape, centered on the image center.
@@ -480,13 +494,7 @@ def crop_to(image_array2d: np.ndarray, shape:tuple[int]) -> np.ndarray:
     np.ndarray
         Cropped image as a 2D array.
     """
-    if isinstance(shape, int):
-        shape = (shape, shape)
-    if isinstance(shape, np.ndarray):
-        if shape.ndim < 2 and shape.size == 2:
-            shape = tuple(shape.flatten()) # provided input is a shape
-        else:
-            shape = shape.shape[-2:]
+    shape = _get_shape_from(shape)
 
     assert (image_array2d.shape[-1] % 2) == (shape[-1] % 2) and (image_array2d.shape[-2] % 2) == (shape[-2] % 2), f"Desired shape must have the same parity as the input image shape! Got {shape} and {image_array2d.shape[-2:]}"
 
@@ -525,13 +533,7 @@ def pad_to(image_array2d: np.ndarray, shape:tuple[int], fill_value:float = 0) ->
     np.ndarray
         Padded image as a 2D array.
     """
-    if isinstance(shape, int):
-        shape = (shape, shape)
-    if isinstance(shape, np.ndarray):
-        if shape.ndim < 2 and shape.size == 2:
-            shape = tuple(shape.flatten()) # provided input is a shape
-        else:
-            shape = shape.shape[-2:]
+    shape = _get_shape_from(shape)
             
     # 1. Check inputs
     assert image_array2d.ndim >= 2, "Image must have at least 2 dimensions"

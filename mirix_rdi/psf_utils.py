@@ -2,7 +2,7 @@
 from oakley import *
 import numpy as np
 from .decorators import check_imports, check_paths
-from .fft_utils import shift_image, crop_to
+from .fft_utils import shift_image, crop_to, pad_to, adjust_to, _get_shape_from
 from functools import lru_cache
 
 
@@ -256,56 +256,96 @@ def get_psf_nrc(
 # !-- PSF transform --! #
 # --------------------- #
 
-def make_psf_odd(psf: np.ndarray) -> np.ndarray:
+def make_psf_odd(psf: np.ndarray, dim: int = None) -> np.ndarray:
     """
     Takes a PSF and makes it odd-sized by cropping
     the last row and column if necessary and shifting
     the image by half a pixel to center it, if necessary.
 
+    Parameters
+    ----------
+    psf: np.ndarray
+        PSF for which to make odd-sized.
+    dim: int, optional
+        The dimension along which to make the PSF odd. If None, both dimensions are made odd.
+
     Notes
     -----
     `make_psf_even` and `make_psf_odd` are reciprocal functions.
     """
     assert psf.ndim == 2, "PSF must be a 2D array"
+    if dim is not None and dim < 0:
+        dim = psf.ndim - dim
     
     dx, dy = 0,0
 
-    if psf.shape[0] % 2 == 0:
-        psf = psf[1:, :]
-        dy = 0.5
-    if psf.shape[1] % 2 == 0:
-        psf = psf[:, 1:]
-        dx = 0.5
+    if dim in [None, 0]:
+        if psf.shape[0] % 2 == 0:
+            psf = psf[1:, :]
+            dy = 0.5
+    if dim in [None, 1]:
+        if psf.shape[1] % 2 == 0:
+            psf = psf[:, 1:]
+            dx = 0.5
     if dx != 0 or dy != 0:
         psf = shift_image(psf, dx, dy)
     return psf
 
-def make_psf_even(psf: np.ndarray) -> np.ndarray:
+def make_psf_even(psf: np.ndarray, dim: int = None) -> np.ndarray:
     """
     Takes a PSF and makes it even-sized by padding
     a row and column of zeros if necessary and shifting
     the image by half a pixel to center it, if necessary.
 
+    Parameters
+    ----------
+    d
+
     Notes
     -----
     `make_psf_even` and `make_psf_odd` are reciprocal functions.
     """
     assert psf.ndim == 2, "PSF must be a 2D array"
+    if dim is not None and dim < 0:
+        dim = psf.ndim - dim
     
     dx, dy = 0,0
 
-    if psf.shape[0] % 2 != 0:
-        psf = np.pad(psf, ((1,0),(0,0)), mode='constant')
-        dy = -0.5
-    if psf.shape[1] % 2 != 0:
-        psf = np.pad(psf, ((0,0),(1,0)), mode='constant')
-        dx = -0.5
+    if dim in [None, 0]:
+        if psf.shape[0] % 2 != 0:
+            psf = np.pad(psf, ((1,0),(0,0)), mode='constant')
+            dy = -0.5
+    if dim in [None, 1]:
+        if psf.shape[1] % 2 != 0:
+            psf = np.pad(psf, ((0,0),(1,0)), mode='constant')
+            dx = -0.5
     if dx != 0 or dy != 0:
         psf = shift_image(psf, dx, dy)
     return psf
 
-    
-    
+
+def make_psf_match_parity(psf: np.ndarray, shape: tuple[int, int] | np.ndarray):
+    """
+    Takes a PSF and crops / pad and recenters to make it match the parity of the given shape.
+    """
+    shape = _get_shape_from(shape)
+    if psf.shape[0] % 2 != shape[0] % 2:
+        if psf.shape[0] % 2 == 0:
+            psf = make_psf_odd(psf, dim=0)
+        else:
+            psf = make_psf_even(psf, dim=0)
+    if psf.shape[1] % 2 != shape[1] % 2:
+        if psf.shape[1] % 2 == 0:
+            psf = make_psf_odd(psf, dim=1)
+        else:
+            psf = make_psf_even(psf, dim=1)
+    return psf
+
+def adjust_psf(psf: np.ndarray, shape: tuple[int, int] | np.ndarray) -> np.ndarray:
+    """
+    Adjusts the PSF to match the parity of the given shape, and then pads / crops it to the desired size.
+    """
+    return adjust_to(make_psf_match_parity(psf, shape), shape)
 
 
 

@@ -1053,13 +1053,25 @@ def get_std_transmission_map(
 # !-- Symmetry Correction --! #
 # --------------------------- #
 
+# ==================== #
+def _symcorr_worker(args):
+    dx, dy, kernel, stdperpix_map, v = args
+    # > a. Compute shifted kernel
+    kernel_shifted = shift_image(kernel, dx=dx, dy=dy) # k_r(u)  = k(r-u)
+    kernel_shifted_opposite = shift_image(kernel[::-1, ::-1], dx=-dx, dy=-dy) # k'_r(u) = k(r+u)
+    # > b. Compute the correction
+    correction = np.sum(
+        kernel_shifted * kernel_shifted_opposite * stdperpix_map**2 / v**2
+    )
+    return correction
 
 # ==================== #
 def get_noise_symcorr_map(
     stdperpix_map: np.ndarray,
     kernel: np.ndarray|str,
     inverse_weights: np.ndarray|None = None,
-    max_r_pix: float|None = None
+    max_r_pix: float|None = None,
+    n_cpus = -1
 ) -> np.ndarray:
     """
     The function `get_noise_map` assumes that the pixels are uncorrelated.
@@ -1082,44 +1094,54 @@ def get_noise_symcorr_map(
         Maximum radius (in pixels) to apply the correction. Beyond this radius, the correction will be set to 0.
        This should roughly correspond to size from which the kernel squared is effectively zero.
        If None, will be set to the maximum radius when the kernel squared is > 0.
+    n_cpus : int
+        Number of CPUs to use for parallel processing. -1 means all available CPUs.
     """
-    assert stdperpix_map.shape[0]%2 == 0 and stdperpix_map.shape[1]%2 == 0, "stdperpix_map must have even shape (otherwise you cant apply symmetry anyway)."
+    assert stdperpix_map.shape[0] == stdperpix_map.shape[1], "stdperpix_map must be square, otherwise it can't be symmetric anyway."
+    input_shape = stdperpix_map.shape
+    rgrid = RGrid.from_image(stdperpix_map).to_pixel()
+
+    v = inverse_weights if inverse_weights is not None else np.ones_like(stdperpix_map)
 
     # 1. Get the kernel and the mask
     kernel = _get_kernel(kernel)
     kernel = make_psf_even(kernel)
 
-    try:
-        kernel = adjust_to(kernel, stdperpix_map.shape)
-    except ValueError:
-        raise ValueError(f"Unable to pad kernel of shape {kernel.shape} to stdperpix_map of shape {stdperpix_map.shape}. Please provide a kernel that is smaller than the image and has the same parity, or even better the same shape.")
-    
-    rgrid = RGrid.from_image(kernel).to_pixel()
+    # 2. Find how far the kernel extends
+    rgrid_kernel = RGrid.from_image(kernel).to_pixel()
     if max_r_pix is None:
-        max_r_pix = np.max(rgrid.rr[kernel**2 / (kernel**2).max() > 1e-3])
-    mask = rgrid.rr <= max_r_pix
+        max_r_pix = np.max(rgrid_kernel.rr[kernel**2 / (kernel**2).max() > 1e-3])
 
-    # 2. Compute the correction map
-    v = np.ones_like(stdperpix_map) if inverse_weights is None else inverse_weights
-    xx = rgrid.xx[mask]
-    yy = rgrid.yy[mask]
+    # 3. Crop stdperpix_map
+    crop_to_shape = int(np.ceil((4 * max_r_pix + 3)))
+    # make it the same parity as stdperpix_map
+    if crop_to_shape % 2 != stdperpix_map.shape[0] % 2:
+        crop_to_shape += 1
+
+    stdperpix_map = crop_to(stdperpix_map, crop_to_shape)
+    v = crop_to(v, crop_to_shape)
+    kernel = adjust_to(kernel, stdperpix_map) # crops / pad / recenter to match shape
+    rgrid_cropped = RGrid.from_image(stdperpix_map).to_pixel()
+    mask_cropped = rgrid_cropped.mask(r_max = max_r_pix)
+    mask = rgrid.mask(r_max = max_r_pix)
+    xx = rgrid_cropped.xx[mask_cropped]
+    yy = rgrid_cropped.yy[mask_cropped]
     corrections = []
 
-    for dx, dy in zip(xx, yy):
-        # > a. Compute shifted kernel
-        kernel_shifted = shift_image(kernel, dx=dx, dy=dy) # k_r(u)  = k(r-u)
-        kernel_shifted_opposite = shift_image(kernel[::-1, ::-1], dx=-dx, dy=-dy) # k'_r(u) = k(r+u)
-        # > b. Compute the correction
-        correction = np.sum(
-            kernel_shifted * kernel_shifted_opposite * stdperpix_map**2 / v**2
-        )
-        corrections.append(correction)
+    # 4. Compute the correction map
+    from concurrent.futures import ProcessPoolExecutor
+    tasks = [(dx, dy, kernel, stdperpix_map, v) for dx, dy in zip(xx, yy)]
     
-    # 3. Fill the correction map
-    correction_map = np.zeros_like(stdperpix_map)
+
+    with ProcessPoolExecutor(max_workers=n_cpus if n_cpus > 0 else None) as executor:
+        corrections = list(executor.map(_symcorr_worker, tasks))
+
+    # 5. Set the correction map
+    correction_map = np.zeros(input_shape)
     correction_map[mask] = corrections
 
     return np.sqrt(correction_map)
+
 
 
 
@@ -1139,6 +1161,7 @@ def get_snr_analysis(
     # 2. Signal parameters
     subtract_mean: bool = True,
     symmetric: bool|None = None,
+    n_cpus: int = 1,
     # 3. Noise parameters
     bins: list[np.ndarray]|tuple[float, int] = (1, 1),
     nanmedstd_switch: int = 200,
@@ -1184,6 +1207,9 @@ def get_snr_analysis(
     symmetric : bool, optional
         Whether the image is symmetric or not (in that case, ddofs are only half the pixels). If None, it will be automatically determined from the
         image. Default is None.
+    n_cpus : int
+        When the image a symmetric, a bit of additional work has to be done on a bunch of pixels of the detector (to correct the estimated noise
+        for pixel correlation due to symmetry). This work can be performed in parallel, on the specified number of cpus. -1 means all of them.
     bins : list or tuple, optional
         If a list, it should contain the bin edges for the radial bins. If a tuple, it should contain the bin size and the number of bins.
         Default is (1, 1), which means 1 pixel bins.
@@ -1270,7 +1296,8 @@ def get_snr_analysis(
         noise_symcorr_map = get_noise_symcorr_map(
             stdperpix_map,
             kernel,
-            inverse_weights=v
+            inverse_weights=v,
+            n_cpus = n_cpus
         )
     else:
         noise_symcorr_map = np.zeros_like(noise_map)
