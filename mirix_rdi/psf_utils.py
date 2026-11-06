@@ -274,7 +274,7 @@ def make_psf_odd(psf: np.ndarray) -> np.ndarray:
         psf = psf[1:, :]
         dy = 0.5
     if psf.shape[1] % 2 == 0:
-        psf = psf[1:, :]
+        psf = psf[:, 1:]
         dx = 0.5
     if dx != 0 or dy != 0:
         psf = shift_image(psf, dx, dy)

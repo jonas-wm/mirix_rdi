@@ -128,6 +128,10 @@ class SNRAnalysis(NamedTuple):
     """
     The detection limits as a function of separation, in flux units.
     """
+    detlim_map: np.ndarray
+    """
+    The detection limit map in each pixel.
+    """
     
     # 2. Inputs
     image_array2d: np.ndarray

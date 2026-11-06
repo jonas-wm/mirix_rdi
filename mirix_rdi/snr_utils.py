@@ -7,7 +7,7 @@ from scipy.signal import fftconvolve
 from scipy.stats import median_abs_deviation
 from .psf_utils import get_psf, make_psf_even, make_psf_odd
 from oakley import *
-from .fft_utils import shift_image, crop_to, pad_to
+from .fft_utils import shift_image, crop_to, pad_to, adjust_to
 from .rgrid import RGrid
 from scipy.stats import norm, t as student_t
 from typing import Literal
@@ -1024,7 +1024,8 @@ def get_std_transmission_map(
     r, count_profile = get_radial_profile(
         np.ones_like(image_array2d, dtype=float),
         aggregate_func=np.sum,
-        bins=bins
+        bins=bins,
+        pixel2arcsec=1
     )
 
     # 2. Find how much flux of the PSF falls in each annulus
@@ -1089,7 +1090,7 @@ def get_noise_symcorr_map(
     kernel = make_psf_even(kernel)
 
     try:
-        kernel = pad_to(kernel, stdperpix_map.shape)
+        kernel = adjust_to(kernel, stdperpix_map.shape)
     except ValueError:
         raise ValueError(f"Unable to pad kernel of shape {kernel.shape} to stdperpix_map of shape {stdperpix_map.shape}. Please provide a kernel that is smaller than the image and has the same parity, or even better the same shape.")
     
@@ -1361,6 +1362,7 @@ def get_snr_analysis(
         tsnr_val=target_snr,
         r=r,
         detlim_curve=detlim_profile,
+        detlim_map=detlim_map,
         image_array2d=image_array2d,
         kernel=kernel,
         inverse_weights=v,
