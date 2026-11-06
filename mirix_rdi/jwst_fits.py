@@ -24,7 +24,8 @@ import oplanet
 
 from .rdi_utils import apply_brdi, apply_mrdi, apply_wrdi
 from .pca_utils import apply_pca
-from .cc_utils_old import extrapolate_detlim
+from .snr_analysis import SNRAnalysis
+from .snr_utils import get_radial_profile
 
 
 class JFits:
@@ -2694,22 +2695,18 @@ class JFits:
     
     def analyse(
         self,
-        # 1. Detlim stuff
-        correct_snr: bool = True,
-        detlim_nsigmas: float = 5.0,
-        npix_per_element: int = 1,
+        sna: SNRAnalysis,
         transmission_map: np.ndarray = None,
-        inverse_weights: np.ndarray = None,
-        # 2. Inversion stuff
+        # 1. Inversion stuff
         align2north: bool = True,
         distance_pc = None,
         inv_model: str = "hades,bhac,atmo,sonora",
         age_myr: float = None,
         metallicity: float = 0,
-        # 3. Header Stuff
+        # 2. Header Stuff
         stellar_flux_jy: float = None,
         bkg_level_jy: float = 0,
-        # 4. Saving
+        # 3. Saving
         save_to: str = None
     ):
         """
@@ -2724,18 +2721,9 @@ class JFits:
 
         Parameters
         ----------
-        correct_snr : bool, optional
-            Whether to correct the SNR to make sure that it is gaussian. Defaults to True.
-        detlim_nsigmas : float, optional
-            The number of sigmas to use for the detection limit. Defaults to 5.0.
-        npix_per_element : int, optional
-            The number of pixels per resolution element. Defaults to 1. Use more if within an
-            aperture the effective number of pixels is different (for instance 2 if the image is symmetric).
-        transmission_map : np.ndarray, optional
-            The transmission map to use for the flux and detection limit correction. Defaults to None (no correction).
-            Use with the coronagraph.
-        inverse_weights : np.ndarray, optional
-            The inverse weights to use for the SNR computation. Defaults to None (no weights). See `get_snr_analysis` for more details.
+        sna : SNRAnalysis
+            The SNRAnalysis object that contains the results of the SNR analysis. Output
+            from `get_snr_analysis()` function.
         align2north : bool, optional
             Whether to align the resulting images to North when plotting and saving them. Defaults to True.
             Only the new extensions (SNR, FLUX, DETLIM...) will be aligned, the original data will not be modified.
@@ -2768,10 +2756,6 @@ class JFits:
         jf_residuals = self # don't copy! we modify in place
         jf_residuals.toJy()
 
-        #from .snr_utils_old import get_snr, get_snr_correction, get_corrected_snr
-        #from .snr_utils_old import get_flux, get_detlim_map, get_small_sample_correction_map, get_radial_profile, get_detlim_curve
-        from .fft_utils import shift_image
-
         # 0. Parse inputs
         if transmission_map is None:
             transmission_map = np.ones(jf_residuals.data.shape[-2:])
@@ -2799,34 +2783,14 @@ class JFits:
             "Metallicity [dex]": metallicity,
             "Inversion model": inv_model
         })
-        kernel = self.kernel()
-
         # 1. Compute SNR
-        with Task("Computing SNR..."):
-            from .snr_utils import get_snr_analysis, get_radial_profile
-            snr_analysis = get_snr_analysis(
-                jf_residuals.data,
-                kernel = jf_residuals.filter,
-                inverse_weights = inverse_weights
-            )
-            # avoid being biased by sources...
-            target_mask = snr_analysis["tsnr_map"] > 5
-            snr_analysis = get_snr_analysis(
-                jf_residuals.data,
-                kernel = jf_residuals.filter,
-                inverse_weights = inverse_weights,
-                target_mask = target_mask,
-                correct_snr = correct_snr,
-                nsigmas = detlim_nsigmas
-            )
-            tsnr_map = snr_analysis["tsnr_map"]
-            snr_map = snr_analysis["snr_map"]
-            flux_map = snr_analysis["flux_map"]
-            fluxlim_map = snr_analysis["fluxlim_map"]
-
-            # 6. Rescale based on transmission map
-            flux_map_corrected = flux_map / transmission_map
-            detlim_map_corrected = fluxlim_map / transmission_map
+        tsnar_map = sna.tsnr_map
+        snr_map = sna.snr_map
+        flux_map = sna.flux_map
+        fluxlim_map = sna.fluxlim_map
+        flux_map_corrected = flux_map / transmission_map
+        detlim_map_corrected = fluxlim_map / transmission_map
+        tsnr_map = sna.tsnr_map
 
         with Task("Inverting with evolutionnary grid..."):
             # 7. Invert to masses and temperatures
@@ -2865,15 +2829,14 @@ class JFits:
         self.hdul[0].header["BKGLVLJY"] = bkg_level_jy
 
         # 9. Add 1D detection limits
-        with Task("Computing 1D detection limits..."):
-            r, detlim1D = snr_analysis["detlim_profile_radii"], snr_analysis["detlim_profile_values"]
-            r = r * self.pixel2arcsec  # convert to arcsec
-            # Convert to masses and temperatures
-            detlim_mass1D, detlim_mass1D_upper, detlim_mass1D_lower = einv_mass(detlim1D, age_myr, metallicity, distance_pc=distance_pc)
-            detlim_mass1D, *_ = einv_mass.sort(detlim_mass1D, detlim_mass1D_upper, detlim_mass1D_lower, detlim1D)
-            detlim_temp1D, detlim_temp1D_upper, detlim_temp1D_lower = einv_temp(detlim1D, age_myr, metallicity, distance_pc=distance_pc)
-            detlim_temp1D, *_ = einv_temp.sort(detlim_temp1D, detlim_temp1D_upper, detlim_temp1D_lower, detlim1D)
- 
+        # extract detlim1D from the 2D corrected detlim map
+        r, detlim_1D = get_radial_profile(detlim_map_corrected, aggregate_func=np.nanmedian)
+        # Convert to masses and temperatures
+        detlim_mass1D, detlim_mass1D_upper, detlim_mass1D_lower = einv_mass(detlim_1D, age_myr, metallicity, distance_pc=distance_pc)
+        detlim_mass1D, *_ = einv_mass.sort(detlim_mass1D, detlim_mass1D_upper, detlim_mass1D_lower, detlim_1D)
+        detlim_temp1D, detlim_temp1D_upper, detlim_temp1D_lower = einv_temp(detlim_1D, age_myr, metallicity, distance_pc=distance_pc)
+        detlim_temp1D, *_ = einv_temp.sort(detlim_temp1D, detlim_temp1D_upper, detlim_temp1D_lower, detlim_1D)
+
 
         with Task("Saving results..."):
             # a. SNR
@@ -2885,20 +2848,20 @@ class JFits:
                 "FLUX_JY", flux_map_corrected, header={"BUNIT": "Jy", "DESC": "Measured flux map"}
             )
             jf_residuals.add_step(
-                "LIM_JY", detlim_map_corrected, header={"BUNIT": "Jy", "NSIGMAS": detlim_nsigmas, "DESC": "Nsigma detection limit map in flux."}
+                "LIM_JY", detlim_map_corrected, header={"BUNIT": "Jy", "DESC": "Nsigma detection limit map in flux."}
             )
             # c. Masses
             jf_residuals.add_step(
                 "MASS_MJ", mass_map, header={"BUNIT": "MJup", "AGE_MYR": age_myr, "DIST_PC": distance_pc, "MET_DEX": metallicity, "MODEL": inv_model}
             )
             jf_residuals.add_step(
-                "LIM_MJUP", detlim_mass_map, header={"BUNIT": "MJup", "AGE_MYR": age_myr, "DIST_PC": distance_pc, "MET_DEX": metallicity, "MODEL": inv_model, "NSIGMAS": detlim_nsigmas}
+                "LIM_MJUP", detlim_mass_map, header={"BUNIT": "MJup", "AGE_MYR": age_myr, "DIST_PC": distance_pc, "MET_DEX": metallicity, "MODEL": inv_model}
             )
             jf_residuals.add_step(
                 "TEMP_K", temp_map, header={"BUNIT": "K", "AGE_MYR": age_myr, "DIST_PC": distance_pc, "MET_DEX": metallicity, "MODEL": inv_model}
             )
             jf_residuals.add_step(
-                "LIM_K", detlim_temp_map, header={"BUNIT": "K", "AGE_MYR": age_myr, "DIST_PC": distance_pc, "MET_DEX": metallicity, "MODEL": inv_model, "NSIGMAS": detlim_nsigmas}
+                "LIM_K", detlim_temp_map, header={"BUNIT": "K", "AGE_MYR": age_myr, "DIST_PC": distance_pc, "MET_DEX": metallicity, "MODEL": inv_model}
             )
             jf_residuals.add_step(
                 "TR_MAP", transmission_map, header={"BUNIT": "fraction", "DESC": "Transmission map (important for coronagraphs)."}
@@ -2907,13 +2870,13 @@ class JFits:
                 "SEPARCSEC", r, header={"BUNIT": "arcsec", "DESC": "Separation from the star in arcseconds for the 1D detection limit curves."}
             )
             jf_residuals.add_step(
-                "DET1D_JY", detlim1D, header={"BUNIT": "Jy", "NSIGMAS": detlim_nsigmas, "DESC": "1D detection limit curves in flux for the given completeness levels."}
+                "DET1D_JY", detlim_1D, header={"BUNIT": "Jy", "DESC": "1D detection limit curves in flux for the given completeness levels."}
             )
             jf_residuals.add_step(
-                "DET1D_MJ", np.array(detlim_mass1D), header={"BUNIT": "MJup", "AGE_MYR": age_myr, "DIST_PC": distance_pc, "MET_DEX": metallicity, "MODEL": inv_model, "NSIGMAS": detlim_nsigmas, "DESC": "1D detection limit curves in mass for the given completeness levels."}
+                "DET1D_MJ", np.array(detlim_mass1D), header={"BUNIT": "MJup", "AGE_MYR": age_myr, "DIST_PC": distance_pc, "MET_DEX": metallicity, "MODEL": inv_model,  "DESC": "1D detection limit curves in mass for the given completeness levels."}
             )
             jf_residuals.add_step(
-                "DET1D_K", np.array(detlim_temp1D), header={"BUNIT": "K", "AGE_MYR": age_myr, "DIST_PC": distance_pc, "MET_DEX": metallicity, "MODEL": inv_model, "NSIGMAS": detlim_nsigmas, "DESC": "1D detection limit curves in temperature for the given completeness levels."}
+                "DET1D_K", np.array(detlim_temp1D), header={"BUNIT": "K", "AGE_MYR": age_myr, "DIST_PC": distance_pc, "MET_DEX": metallicity, "MODEL": inv_model, "DESC": "1D detection limit curves in temperature for the given completeness levels."}
             )
 
         for ext in ["SNR", "FLUX_JY", "LIM_JY", "MASS_MJ", "LIM_MJUP", "TEMP_K", "LIM_K"]:
@@ -3078,7 +3041,7 @@ class JFits:
             transmission_map,
             circle_inner = circle_inner,
             circle_outer = circle_outer,
-            colormap="hsv",
+            colormap="rainbow",
             colorbar_label=r"Transmission",
             colorbar_shrink=0.7,
             vmax=1,
@@ -3117,7 +3080,7 @@ class JFits:
         cc1D = detlim_1D_mjup
         plot_radial_profile(
             r, cc1D, color="black",
-            distance_pc=distance_pc if i == 0 else None
+            distance_pc=distance_pc
         )
         plt.legend()
         plt.xlim(xmin, xmax)
@@ -3159,7 +3122,7 @@ class JFits:
             plot_radial_profile(
                 r, azim,
                 label=label, color=colors[i],
-                distance_pc=distance_pc if i == 0 else None,
+                distance_pc=distance_pc,
                 linestyle="-" if i in [0, 1] else "--"
             )
         plt.legend(fontsize=8)

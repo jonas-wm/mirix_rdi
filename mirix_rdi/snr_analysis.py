@@ -189,7 +189,7 @@ class SNRAnalysis(NamedTuple):
     """
 
     def display(self):
-        Message(f"{cstr('SNRAnalysis'):g} object:", "#").list({
+        Message(f"{cstr('SNRAnalysis'):gb} object:", "#").list({
             "SNR Value": self.snr_val,
             "T-SNR Value": self.tsnr_val,
             "Scale": self.scale,

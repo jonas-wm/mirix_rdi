@@ -720,7 +720,7 @@ def get_tsnr(
         student_t.sf(np.abs(snr_map), df=neff_map)
     )
     # whenver ther eis a nan, replace by the inital map (this might happen for very high or very low snr)
-    tsnr_map = np.where(np.isnan(tsnr_map), snr_map, tsnr_map)
+    tsnr_map = np.where(np.isnan(tsnr_map) | np.isinf(tsnr_map), snr_map, tsnr_map)
     return tsnr_map
 
 
@@ -1344,7 +1344,7 @@ def get_snr_analysis(
 
     # 9. Build the output dictionnary
     return SNRAnalysis(
-        snr_map=snr_map,
+        snr_map=snr_map_corrected,
         scale=scale,
         offset=offset,
         stdperpix_map=stdperpix_map,
