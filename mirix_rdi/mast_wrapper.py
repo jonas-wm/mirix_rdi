@@ -180,12 +180,14 @@ def _process_detector1_file(args):
                 "This will break the pipeline, overriding skip to False for ramp_fit."
             )
             skip2ramp_steps["ramp_fit"]["skip"] = False
+        
 
         Detector1Pipeline.call(
             in_filepath,
             save_results=True,
             steps=skip2ramp_steps,
             output_dir=os.path.dirname(in_filepath),
+            save_calibrated_ramp=False # since it is already saved
         )
 
     else:

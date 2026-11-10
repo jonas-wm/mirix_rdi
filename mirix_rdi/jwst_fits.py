@@ -2784,12 +2784,13 @@ class JFits:
             "Inversion model": inv_model
         })
         # 1. Compute SNR
-        tsnar_map = sna.tsnr_map
-        snr_map = sna.snr_map
         flux_map = sna.flux_map
         fluxlim_map = sna.fluxlim_map
+        detlim_map = sna.detlim_map
+
         flux_map_corrected = flux_map / transmission_map
-        detlim_map_corrected = fluxlim_map / transmission_map
+        fluxlim_map_corrected = fluxlim_map / transmission_map
+        detlim_map_corrected = detlim_map / transmission_map
         tsnr_map = sna.tsnr_map
 
         with Task("Inverting with evolutionnary grid..."):
@@ -2808,11 +2809,17 @@ class JFits:
 
             detlim_mass_map, detlim_mass_map_upper, detlim_mass_map_lower = einv_mass(detlim_map_corrected, age_myr, metallicity, distance_pc=distance_pc)
             detlim_mass_map, detlim_mass_map_upper, detlim_mass_map_lower = einv_mass.sort(detlim_mass_map, detlim_mass_map_upper, detlim_mass_map_lower, detlim_map_corrected)
+            fluxlim_mass_map, fluxlim_mass_map_upper, fluxlim_mass_map_lower = einv_mass(fluxlim_map_corrected, age_myr, metallicity, distance_pc=distance_pc)
+            fluxlim_mass_map, fluxlim_mass_map_upper, fluxlim_mass_map_lower = einv_mass.sort(fluxlim_mass_map, fluxlim_mass_map_upper, fluxlim_mass_map_lower, fluxlim_map_corrected)
 
             temp_map, temp_map_upper, temp_map_lower = einv_temp(flux_map_corrected, age_myr, metallicity, distance_pc=distance_pc)
             temp_map, temp_map_upper, temp_map_lower = einv_temp.sort(temp_map, temp_map_upper, temp_map_lower, flux_map_corrected)
+
             detlim_temp_map, detlim_temp_map_upper, detlim_temp_map_lower = einv_temp(detlim_map_corrected, age_myr, metallicity, distance_pc=distance_pc)
             detlim_temp_map, detlim_temp_map_upper, detlim_temp_map_lower = einv_temp.sort(detlim_temp_map, detlim_temp_map_upper, detlim_temp_map_lower, detlim_map_corrected)
+            fluxlim_temp_map, fluxlim_temp_map_upper, fluxlim_temp_map_lower = einv_temp(fluxlim_map_corrected, age_myr, metallicity, distance_pc=distance_pc)
+            fluxlim_temp_map, fluxlim_temp_map_upper, fluxlim_temp_map_lower = einv_temp.sort(fluxlim_temp_map, fluxlim_temp_map_upper, fluxlim_temp_map_lower, fluxlim_map_corrected)
+
 
         # 8. Collect stellar flux if necessary
         flux_is_from_vizier = False
@@ -2848,20 +2855,29 @@ class JFits:
                 "FLUX_JY", flux_map_corrected, header={"BUNIT": "Jy", "DESC": "Measured flux map"}
             )
             jf_residuals.add_step(
-                "LIM_JY", detlim_map_corrected, header={"BUNIT": "Jy", "DESC": "Nsigma detection limit map in flux."}
+                "UPLIM_J", fluxlim_map_corrected, header={"BUNIT": "Jy", "N_SIGMA": sna.n_sigmas, "DESC": "N_sigma upper limit on the flux map."}
+            )
+            jf_residuals.add_step(
+                "DETLIM_J", detlim_map_corrected, header={"BUNIT": "Jy", "N_SIGMA": sna.n_sigmas, "DESC": "N-sigma detection limit map."}
             )
             # c. Masses
             jf_residuals.add_step(
-                "MASS_MJ", mass_map, header={"BUNIT": "MJup", "AGE_MYR": age_myr, "DIST_PC": distance_pc, "MET_DEX": metallicity, "MODEL": inv_model}
+                "MASS_MJ", mass_map, header={"BUNIT": "MJup", "AGE_MYR": age_myr, "DIST_PC": distance_pc, "MET_DEX": metallicity, "MODEL": inv_model, "DESC": "Estimated mass map from the measured fluxes."}
             )
             jf_residuals.add_step(
-                "LIM_MJUP", detlim_mass_map, header={"BUNIT": "MJup", "AGE_MYR": age_myr, "DIST_PC": distance_pc, "MET_DEX": metallicity, "MODEL": inv_model}
+                "UPLIM_M", fluxlim_mass_map, header={"BUNIT": "MJup", "AGE_MYR": age_myr, "DIST_PC": distance_pc, "MET_DEX": metallicity, "MODEL": inv_model, "DESC": "N-sigma upper limit on the mass map, derived from the N-sigma upper limit on the flux map."}
             )
             jf_residuals.add_step(
-                "TEMP_K", temp_map, header={"BUNIT": "K", "AGE_MYR": age_myr, "DIST_PC": distance_pc, "MET_DEX": metallicity, "MODEL": inv_model}
+                "DETLIM_M", detlim_mass_map, header={"BUNIT": "MJup", "AGE_MYR": age_myr, "DIST_PC": distance_pc, "MET_DEX": metallicity, "MODEL": inv_model, "DESC": "N-sigma detection limit map for the mass."}
             )
             jf_residuals.add_step(
-                "LIM_K", detlim_temp_map, header={"BUNIT": "K", "AGE_MYR": age_myr, "DIST_PC": distance_pc, "MET_DEX": metallicity, "MODEL": inv_model}
+                "TEMP_K", temp_map, header={"BUNIT": "K", "AGE_MYR": age_myr, "DIST_PC": distance_pc, "MET_DEX": metallicity, "MODEL": inv_model, "DESC": "Estimated temperature map from the measured fluxes."}
+            )
+            jf_residuals.add_step(
+                "UPLIM_K", detlim_temp_map, header={"BUNIT": "K", "AGE_MYR": age_myr, "DIST_PC": distance_pc, "MET_DEX": metallicity, "MODEL": inv_model, "DESC": "N-sigma upper limit on the temperature map, derived from the N-sigma upper limit on the flux map."}
+            )
+            jf_residuals.add_step(
+                "DETLIM_K", detlim_temp_map, header={"BUNIT": "K", "AGE_MYR": age_myr, "DIST_PC": distance_pc, "MET_DEX": metallicity, "MODEL": inv_model, "DESC": "N-sigma detection limit map for the temperature."}
             )
             jf_residuals.add_step(
                 "TR_MAP", transmission_map, header={"BUNIT": "fraction", "DESC": "Transmission map (important for coronagraphs)."}
@@ -2870,7 +2886,7 @@ class JFits:
                 "SEPARCSEC", r, header={"BUNIT": "arcsec", "DESC": "Separation from the star in arcseconds for the 1D detection limit curves."}
             )
             jf_residuals.add_step(
-                "DET1D_JY", detlim_1D, header={"BUNIT": "Jy", "DESC": "1D detection limit curves in flux for the given completeness levels."}
+                "DET1D_JY", detlim_1D, header={"BUNIT": "Jy", "DESC": "1D detection limit curves in flux."}
             )
             jf_residuals.add_step(
                 "DET1D_MJ", np.array(detlim_mass1D), header={"BUNIT": "MJup", "AGE_MYR": age_myr, "DIST_PC": distance_pc, "MET_DEX": metallicity, "MODEL": inv_model,  "DESC": "1D detection limit curves in mass for the given completeness levels."}
@@ -2879,7 +2895,7 @@ class JFits:
                 "DET1D_K", np.array(detlim_temp1D), header={"BUNIT": "K", "AGE_MYR": age_myr, "DIST_PC": distance_pc, "MET_DEX": metallicity, "MODEL": inv_model, "DESC": "1D detection limit curves in temperature for the given completeness levels."}
             )
 
-        for ext in ["SNR", "FLUX_JY", "LIM_JY", "MASS_MJ", "LIM_MJUP", "TEMP_K", "LIM_K"]:
+        for ext in ["SNR", "FLUX_JY", "FLUXLIMJ", "DETLIMJ", "MASS_MJ", "FLUXLIMM", "DETLIMM", "TEMP_K", "FLUXLIMK", "DETLIMK"]:
             jf_residuals.hdul[ext].header["NORTH_UP"] = align2north
             if align2north:
                 jf_residuals._set_data(ext, jf_residuals.align2north(jf_residuals.hdul[ext].data))
@@ -2927,21 +2943,21 @@ class JFits:
         # !-- Data Retrieval --! #
         # ---------------------- #
 
-        flux_map = self.hdul["FLUX_JY"].data
-        mass_map = self.hdul["MASS_MJ"].data
-        temp_map = self.hdul["TEMP_K"].data
-        snr_map_corr = self.hdul["SNR"].data
-        detlim_map = self.hdul["LIM_JY"].data
-        detlim_mass_map = self.hdul["LIM_MJUP"].data
-        detlim_temp_map = self.hdul["LIM_K"].data
-        distance_pc = self.hdul["MASS_MJ"].header["DIST_PC"]
-        stellar_flux_jy = self.hdul[0].header["STFLUXJY"]
+        flux_map = self.flux_map
+        mass_map = self.mass_map
+        temp_map = self.temp_map
+        snr_map_corr = self.snr_map
+        detlim_map = self.fluxlim_map_jy
+        detlim_mass_map = self.fluxlim_map_mjup
+        detlim_temp_map = self.fluxlim_map_k
+        distance_pc = self.distance_pc
+        stellar_flux_jy = self.stellar_flux_jy
         stellar_flux_jy = None if np.isnan(stellar_flux_jy) else stellar_flux_jy
-        r = self.hdul["SEPARCSEC"].data
-        detlim_1D_jy = self.hdul["DET1D_JY"].data
-        detlim_1D_mjup = self.hdul["DET1D_MJ"].data
-        detlim_1D_k = self.hdul["DET1D_K"].data
-        transmission_map = self.hdul["TR_MAP"].data
+        r = self.detlim_1D_sep_arcsec
+        detlim_1D_jy = self.detlim_1D_jy
+        detlim_1D_mjup = self.detlim_1D_mjup
+        detlim_1D_k = self.detlim_1D_k
+        transmission_map = self.transmission_map
         north_up = self.hdul["SNR"].header["NORTH_UP"]
         rot_angle_rad = self.get_rotation() if not north_up else 0.0
         fqpm_rot_angle_deg = np.degrees(rot_angle_rad - self.get_rotation()) - 4.835
@@ -3164,7 +3180,7 @@ class JFits:
         )
         #plt.subplot(2, 4, 6)
         plt.subplot(gs[1, 1])
-        plt.title("Detection limit map")
+        plt.title("Upper limit flux map")
         
         plot_image2d(
             detlim_map,
@@ -3183,7 +3199,7 @@ class JFits:
         )
         #plt.subplot(2, 4, 7)
         plt.subplot(gs[1, 2])
-        plt.title("Detection limit mass map")
+        plt.title("Upper limit mass map")
         plot_image2d(
             detlim_mass_map,
             symmetric_colorbar=False,
@@ -3201,7 +3217,7 @@ class JFits:
         )
         #plt.subplot(2, 4, 8)
         plt.subplot(gs[1, 3])
-        plt.title("Detection limit temperature map")
+        plt.title("Upper limit temperature map")
         plot_image2d(
             detlim_temp_map,
             circle_inner = circle_inner,
@@ -3264,7 +3280,7 @@ class JFits:
     @property
     def snr_map(self) -> np.ndarray:
         """
-        Returns the SNR map extracted from the residuals.
+        Returns the SNR map extracted from the residuals. Already corrected for small sample statistics.
         """
         self.assert_analysis()
         return self.hdul["SNR"].data
@@ -3283,7 +3299,15 @@ class JFits:
         Returns the detection limit map extracted from the residuals, in Jy.
         """
         self.assert_analysis()
-        return self.hdul["LIM_JY"].data
+        return self.hdul["DETLIM_J"].data
+
+    @property
+    def fluxlim_map_jy(self) -> np.ndarray:
+        """
+        Returns the flux limit map extracted from the residuals, in Jy.
+        """
+        self.assert_analysis()
+        return self.hdul["UPLIM_J"].data
 
     @property
     def mass_map(self) -> np.ndarray:
@@ -3299,7 +3323,15 @@ class JFits:
         Returns the detection limit map extracted from the residuals, in Mjup.
         """
         self.assert_analysis()
-        return self.hdul["LIM_MJUP"].data
+        return self.hdul["DETLIM_M"].data
+
+    @property
+    def fluxlim_map_mjup(self) -> np.ndarray:
+        """
+        Returns the flux limit map extracted from the residuals, in Mjup.
+        """
+        self.assert_analysis()
+        return self.hdul["UPLIM_M"].data
 
     @property
     def temp_map(self) -> np.ndarray:
@@ -3315,7 +3347,15 @@ class JFits:
         Returns the detection limit map extracted from the residuals, in K.
         """
         self.assert_analysis()
-        return self.hdul["LIM_K"].data
+        return self.hdul["DETLIM_K"].data
+
+    @property
+    def fluxlim_map_k(self) -> np.ndarray:
+        """
+        Returns the flux limit map extracted from the residuals, in K.
+        """
+        self.assert_analysis()
+        return self.hdul["UPLIM_K"].data
 
     @property
     def transmission_map(self) -> np.ndarray:
@@ -3373,4 +3413,12 @@ class JFits:
         """
         self.assert_analysis()
         return self.hdul[0].header["BKGLVLJY"]
+
+    @property
+    def distance_pc(self) -> float:
+        """
+        Returns the distance to the target in parsecs used for the analysis.
+        """
+        self.assert_analysis()
+        return self.hdul["MASS_MJ"].header["DIST_PC"]
 
