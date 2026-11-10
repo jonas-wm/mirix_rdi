@@ -1376,6 +1376,7 @@ def get_snr_analysis(
         scale=scale,
         offset=offset,
         stdperpix_map=stdperpix_map,
+        signal_map=signal_map,
         noise_map=noise_map,
         noise_symcorr_map=noise_symcorr_map,
         neff_map=neff_map,

@@ -150,7 +150,8 @@ def _parse_steps_dict(steps: dict, filepath: str, targets: list[str] = None) -> 
 
 def _process_detector1_file(args):
     # 1. Gather the input arguemnts
-    in_filepath, out_filepath, reprocess, reprocess_date, uncal2rate_steps = args
+    in_filepath, out_filepath, reprocess, reprocess_date, uncal2rate_steps, skip2ramp = args
+
 
     # 2. Check if the output file already exists
     if os.path.isfile(out_filepath):
@@ -163,12 +164,38 @@ def _process_detector1_file(args):
                 return
 
     from jwst.pipeline import Detector1Pipeline
-    Detector1Pipeline.call(
-        in_filepath,
-        save_results=True,
-        steps=uncal2rate_steps,
-        output_dir=os.path.dirname(in_filepath),
-    )
+    expected_ramp_filepath = in_filepath.replace("uncal.fits", "ramp.fits")
+    if skip2ramp and os.path.isfile(expected_ramp_filepath):
+        # 3. Run onlt th pipeline from RAMP up
+        Message(f"Ramp file already exists, skipping UNCAL to RAMP steps:").print(expected_ramp_filepath)
+        in_filepath = expected_ramp_filepath
+        skip2ramp_steps = copy.deepcopy(uncal2rate_steps)
+        for step in skip2ramp_steps:
+            if step not in ["ramp_fit", "gain_scale"]:
+                skip2ramp_steps[step]["skip"] = True
+        if "ramp_fit" not in skip2ramp_steps:
+            skip2ramp_steps["ramp_fit"] = {"skip": False}
+        if skip2ramp_steps["ramp_fit"]["skip"]:
+            Message("Warning: ramp_fit step is skipped, but skip2ramp is True.","!").print(
+                "This will break the pipeline, overriding skip to False for ramp_fit."
+            )
+            skip2ramp_steps["ramp_fit"]["skip"] = False
+
+        Detector1Pipeline.call(
+            in_filepath,
+            save_results=True,
+            steps=skip2ramp_steps,
+            output_dir=os.path.dirname(in_filepath),
+        )
+
+    else:
+        # 4. Run the full pipeline
+        Detector1Pipeline.call(
+            in_filepath,
+            save_results=True,
+            steps=uncal2rate_steps,
+            output_dir=os.path.dirname(in_filepath),
+        )
 
 def _is_older_than(filepath: str, date: datetime) -> bool:
     """
@@ -196,7 +223,8 @@ def jwst_download(
     reprocess: bool = False,
     query_filters: str|list[str] = None,
     n_threads: int = 8,
-    n_cpus: int = 1
+    n_cpus: int = 1,
+    skip2ramp: bool = False
 ) -> list[str]:
     """
     Downloads the relevant JWST files from MAST for given proposal ID(s), filter(s) and target(s). 
@@ -237,6 +265,11 @@ def jwst_download(
         MAST will start to complain and throttle.
     n_cpus: int, optional
         The number of CPUs to use for processing the data. Defaults to 1.
+    skip2ramp: bool, optional
+        When processing from UNCAL to whatever, whether to check, before processing the uncals, whether the ramp fit already exists. If it
+        does, start from ramps instead of uncals. Carefull, this will skip all the steps from UNCAL to RAMP, any change in the steps will not
+        be applied. THis setting is however useful if you want to tweak the ramp fit parameters alone. Defaults to False.
+        Do not set this to True if the ramp fit step is skipped (in general, skipping ramp fit will break the pipeline).
     """
 
     # 1. Check inputs
@@ -406,7 +439,7 @@ def jwst_download(
             # 3. Process UNCAL to RATE and RATEINTS
             with Task(f"Pipeline {cstr(_from):b} to {cstr(_to):b}..."):
                 tasks = [
-                    (in_filepath, out_filepath, reprocess, reprocess_date, _parse_steps_dict(uncal2rate_steps, in_filepath, targets))
+                    (in_filepath, out_filepath, reprocess, reprocess_date, _parse_steps_dict(uncal2rate_steps, in_filepath, targets), skip2ramp)
                     for in_filepath, out_filepath in zip(filepaths, out_filepaths)
                 ]
 

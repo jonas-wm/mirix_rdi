@@ -67,6 +67,11 @@ class SNRAnalysis(NamedTuple):
     be derived from there.
     """
 
+    signal_map: np.ndarray
+    """
+    The estimated signal map.
+    """
+
     noise_map: np.ndarray
     r"""
     The estimated noise map $\sigma_S$ of the signal estimator $S$.
