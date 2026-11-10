@@ -2895,7 +2895,7 @@ class JFits:
                 "DET1D_K", np.array(detlim_temp1D), header={"BUNIT": "K", "AGE_MYR": age_myr, "DIST_PC": distance_pc, "MET_DEX": metallicity, "MODEL": inv_model, "DESC": "1D detection limit curves in temperature for the given completeness levels."}
             )
 
-        for ext in ["SNR", "FLUX_JY", "FLUXLIMJ", "DETLIMJ", "MASS_MJ", "FLUXLIMM", "DETLIMM", "TEMP_K", "FLUXLIMK", "DETLIMK"]:
+        for ext in ["SNR", "FLUX_JY", "UPLIM_J", "DETLIM_J", "MASS_MJ", "UPLIM_M", "DETLIM_M", "TEMP_K", "UPLIM_K", "DETLIM_K", "TR_MAP"]:
             jf_residuals.hdul[ext].header["NORTH_UP"] = align2north
             if align2north:
                 jf_residuals._set_data(ext, jf_residuals.align2north(jf_residuals.hdul[ext].data))
