@@ -191,6 +191,8 @@ def _process_detector1_file(args):
         )
 
     else:
+        if skip2ramp:
+            Message(f"Ramp file does not exist, running full pipeline from UNCAL to RAMP", "!").print(expected_ramp_filepath)
         # 4. Run the full pipeline
         Detector1Pipeline.call(
             in_filepath,
