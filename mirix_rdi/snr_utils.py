@@ -279,6 +279,8 @@ def get_stdperpix_map(
     bin_center_func : callable, optional
         Decides how to compute the representative radius for each bin. Default is np.median, but a more conservative choice
         would be np.max. Takes a 1D array of the radii of the pixels in the bin and returns a single value.
+    subtract_mean : bool, optional
+        Whether to measure the variance of X-<X> instead of just X. Do this if you signal is computed on X-<X>.
     
     Returns
     -------
@@ -327,6 +329,7 @@ def get_stdperpix_map(
     # 3. Choose the std profile based on the number of pixels in each bin
     std_perpix_profile = np.where(count_profile < nanmedstd_switch, std_profile, medstd_profile)
     _, std_perpix_map = get_radial_profile_2D(r, std_perpix_profile, image_array2d, interpolation=interpolation, pixel2arcsec=1)
+
 
     return std_perpix_map
 
@@ -501,7 +504,8 @@ def get_signal_map(
             target_mask = np.zeros_like(image_array2d, dtype=bool)
         r, mean_profile = get_radial_profile(
             np.where(target_mask, np.nan, image_array2d),
-            aggregate_func=nanmeanclip(), # or np.nanmedian for robustness
+            #aggregate_func=nanmeanclip(), # or np.nanmedian for robustness
+            aggregate_func=np.nanmedian
         )
         _, mean_2d = get_radial_profile_2D(r, mean_profile, image_array2d)
         image_array2d = image_array2d - mean_2d
