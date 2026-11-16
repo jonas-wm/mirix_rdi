@@ -48,7 +48,7 @@ from .snr_utils import get_fluxlim_map, get_snr2flux, get_flux
 from .snr_utils import get_gaussian_kernel, get_aperture_kernel
 from .snr_utils import get_tsnr, get_neff
 from .snr_utils import get_noise_symcorr_map
-from .snr_utils import get_std_transmission_map, get_alignment_transmission_map, get_meanval_transmission_map
+from .snr_utils import get_std_transmission_map, get_alignment_transmission_map
 from .snr_utils_old import get_badpix_morphology
 
 from .snr_utils import get_snr_analysis

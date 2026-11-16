@@ -228,7 +228,8 @@ def jwst_download(
     query_filters: str|list[str] = None,
     n_threads: int = 8,
     n_cpus: int = 1,
-    skip2ramp: bool = False
+    skip2ramp: bool = False,
+    filepaths: list[str] = None
 ) -> list[str]:
     """
     Downloads the relevant JWST files from MAST for given proposal ID(s), filter(s) and target(s). 
@@ -274,6 +275,11 @@ def jwst_download(
         does, start from ramps instead of uncals. Carefull, this will skip all the steps from UNCAL to RAMP, any change in the steps will not
         be applied. THis setting is however useful if you want to tweak the ramp fit parameters alone. Defaults to False.
         Do not set this to True if the ramp fit step is skipped (in general, skipping ramp fit will break the pipeline).
+    filepaths: list[str], optional
+        Override the MAST query and download, and use the provided filepaths instead (which you can retrieve with `mirix_rdi.JFits.find_files(...)`).
+        This is useful if you alreay have the files downloaded and don't have an internet connection (or MAST is down),
+        or if you want to target a specific set of files. Defaults to None (use `astroquery` to get file names). You should not pass `.ramp`
+        files here, instead use `_from=cal` and `skip2ramp=True`.
     """
 
     # 1. Check inputs
@@ -334,95 +340,100 @@ def jwst_download(
     os.makedirs(pipeline_folder, exist_ok=True)
 
 
-    # ----------------- #
-    # !-- Find Data --! #
-    # ----------------- #
+    if filepaths is None:
+        # ----------------- #
+        # !-- Find Data --! #
+        # ----------------- #
 
-    with Task("Querying MAST for relevant files..."):
-        obs = Observations.query_criteria(
-            obs_collection="JWST",
-            proposal_id=pids,
-            #filters=filters,
-            filters=query_filters
-        )
-
-        Message(f"Found {len(obs)} files.", "#")
-    
-    # filter out target names
-    if targets is not None:
-        target_names = list(set(obs["target_name"]))
-        with Task("Identifying matching target names..."):
-            from oplanet import is_star_alias
-            target_names = [
-                t for t in target_names if any(
-                    is_star_alias(target, t) for target in targets
-                )
-            ]
-            Message(f"Identifed targets").list(target_names)
-    
-    # filter out target names
-    if targets is not None:
-        obs = obs[[target_name in target_names for target_name in obs["target_name"]]]
-        Message(f"Found {len(obs)} files matching targets.", "#")
-    
-
-    # --------------------- #
-    # !-- Download data --! #
-    # --------------------- #
-
-    products = Observations.get_product_list(obs)
-    #products.to_pandas().to_csv("all_products.csv", index=False)
-    # filter out the products that correspond to the wrong filter
-    products = products[
-        [product["filters"].split(";")[0] in filters for product in products]
-    ]
-    Message(f"Found {len(products)} products matching filters.", "#")
-
-    products = Observations.filter_products(
-        products,
-        productType="SCIENCE",
-        productSubGroupDescription=_from.upper(),
-    )
-    #products.to_pandas().to_csv("filtered_products.csv", index=False)
-    download_infos = []
-    with Message(f"Downloading {len(products)} files"):
-        #for i in ProgressBar(range(len(products)), size=len(products)):
-        #    product = products[i]
-        #    download = Observations.download_products(
-        #        product,
-        #        download_dir=mast_folder,
-        #        mrp_only=False,
-        #        cache=True
-        #    )
-        #    download_infos.append(download)
-        def download_product(product):
-            try:
-                result = Observations.download_products(
-                    product,
-                    download_dir=mast_folder,
-                    mrp_only=False,
-                    cache=True
-                )
-                return result
-            except Exception as e:
-                Message(f"Error downloading product {product['obs_id']}:", "!").print(e)
-                return None
-
-        with ThreadPoolExecutor(max_workers=n_threads) as executor:
-            download_infos = list(
-                ProgressBar(executor.map(download_product, products), size=len(products))
+        with Task("Querying MAST for relevant files..."):
+            obs = Observations.query_criteria(
+                obs_collection="JWST",
+                proposal_id=pids,
+                #filters=filters,
+                filters=query_filters
             )
-            # remove None
-    download_infos = [download_info for download_info in download_infos if download_info is not None]
 
-    
-    filepaths = [
-        download_info["Local Path"][0] for download_info in download_infos
-    ]
-    # keep only files that exist (sometimes the download fails without raising an error)
-    filepaths = [filepath for filepath in filepaths if os.path.isfile(filepath)]
-    # remove duplicates (don't ask me how this can happen, but it does)
-    filepaths = list(dict.fromkeys(filepaths))
+            Message(f"Found {len(obs)} files.", "#")
+        
+        # filter out target names
+        if targets is not None:
+            target_names = list(set(obs["target_name"]))
+            with Task("Identifying matching target names..."):
+                from oplanet import is_star_alias
+                target_names = [
+                    t for t in target_names if any(
+                        is_star_alias(target, t) for target in targets
+                    )
+                ]
+                Message(f"Identifed targets").list(target_names)
+        
+        # filter out target names
+        if targets is not None:
+            obs = obs[[target_name in target_names for target_name in obs["target_name"]]]
+            Message(f"Found {len(obs)} files matching targets.", "#")
+        
+
+        # --------------------- #
+        # !-- Download data --! #
+        # --------------------- #
+
+        products = Observations.get_product_list(obs)
+        #products.to_pandas().to_csv("all_products.csv", index=False)
+        # filter out the products that correspond to the wrong filter
+        products = products[
+            [product["filters"].split(";")[0] in filters for product in products]
+        ]
+        Message(f"Found {len(products)} products matching filters.", "#")
+
+        products = Observations.filter_products(
+            products,
+            productType="SCIENCE",
+            productSubGroupDescription=_from.upper(),
+        )
+        #products.to_pandas().to_csv("filtered_products.csv", index=False)
+        download_infos = []
+        with Message(f"Downloading {len(products)} files"):
+            #for i in ProgressBar(range(len(products)), size=len(products)):
+            #    product = products[i]
+            #    download = Observations.download_products(
+            #        product,
+            #        download_dir=mast_folder,
+            #        mrp_only=False,
+            #        cache=True
+            #    )
+            #    download_infos.append(download)
+            def download_product(product):
+                try:
+                    result = Observations.download_products(
+                        product,
+                        download_dir=mast_folder,
+                        mrp_only=False,
+                        cache=True
+                    )
+                    return result
+                except Exception as e:
+                    Message(f"Error downloading product {product['obs_id']}:", "!").print(e)
+                    return None
+
+            with ThreadPoolExecutor(max_workers=n_threads) as executor:
+                download_infos = list(
+                    ProgressBar(executor.map(download_product, products), size=len(products))
+                )
+                # remove None
+        download_infos = [download_info for download_info in download_infos if download_info is not None]
+
+        
+        filepaths = [
+            download_info["Local Path"][0] for download_info in download_infos
+        ]
+        # keep only files that exist (sometimes the download fails without raising an error)
+        filepaths = [filepath for filepath in filepaths if os.path.isfile(filepath)]
+        # remove duplicates (don't ask me how this can happen, but it does)
+        filepaths = list(dict.fromkeys(filepaths))
+
+    else:
+        assert all(os.path.isfile(filepath) for filepath in filepaths), "Some of the provided filepaths do not exist."
+        assert all(filepath.endswith(f"{_from}.fits") for filepath in filepaths), f"Some of the provided filepaths do not end with '{_from}.fits'."
 
 
     # -------------------------- #
