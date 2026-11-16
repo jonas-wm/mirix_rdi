@@ -10,6 +10,7 @@ from oakley import *
 from .fft_utils import shift_image, crop_to, pad_to, adjust_to
 from .rgrid import RGrid
 from scipy.stats import norm, t as student_t
+from scipy.optimize import minimize
 from typing import Literal
 from scipy.interpolate import interp1d
 from .snr_analysis import SNRAnalysis
@@ -248,7 +249,8 @@ def get_stdperpix_map(
     target_mask: np.ndarray|None = None,
     nanmedstd_switch: int = 200,
     interpolation: None|Literal["linear", "nearest", "zero", "slinear", "quadratic", "cubic"] = None,
-    bin_center_func: callable = np.median
+    bin_center_func: callable = np.median,
+    subtract_mean: bool = True
 ) -> np.ndarray:
     """
     Estimates for each pixel the noise per pixel. 
@@ -328,6 +330,8 @@ def get_stdperpix_map(
 
     # 3. Choose the std profile based on the number of pixels in each bin
     std_perpix_profile = np.where(count_profile < nanmedstd_switch, std_profile, medstd_profile)
+    if subtract_mean:
+        std_perpix_profile /= np.sqrt(1 - 1/count_profile)  # correct for the fact that we are measuring std of X-<X> instead of X
     _, std_perpix_map = get_radial_profile_2D(r, std_perpix_profile, image_array2d, interpolation=interpolation, pixel2arcsec=1)
 
 
@@ -362,6 +366,66 @@ def get_snr(
     return signal_map / noise_map
 
 
+# # ==================== #
+# def get_snr_correction(
+#     snr_map: np.ndarray
+# ) -> tuple[float, float]:
+#     """
+#     The computation of the SNR map is biased by the fact that the noise
+#     is correlated between adjacent pixels, due to detector effects or
+#     the processing of the image (e.g. interpolation after shifts).
+
+#     This function corrects the SNR map by fitting for a scaling factor
+#     and an additive offset so that the SNR distribution is as close as
+#     possible to a gaussian between -3 and 3 sigmas.
+
+#     Returns
+#     -------
+#     tuple[float, float]
+#         The scaling factor and the additive offset to apply to the SNR map.
+
+#     Notes
+#     -----
+#     Here is how the correction should be applied to the SNR map:
+#     ```python
+#     scale, offset = get_snr_correction(snr_map)
+#     snr_map_corrected = (snr_map - offset) / scale
+#     ```
+
+#     Alternatively, you can directly use `get_corrected_snr` which does this for you.
+#     ```python
+#     snr_map_corrected = get_corrected_snr(snr_map)
+#     ```
+
+#     However, you might need to keep the scale value, as you now need it to convert
+#     SNR to flux, which you will need for detection limits.
+#     """
+#     # 1. Get SNR values
+#     snr_values = snr_map.flatten()
+
+#     # 2. Reject outliers
+#     snr_values = snr_values[(snr_values >= -3) & (snr_values <= 3)]
+
+#     # 3. Compute empirical quantiles
+#     q = np.linspace(0.05, 0.95, 200)
+#     snr_quantiles = np.quantile(snr_values, q)
+
+#     # 4. Define the target gaussian quantiles (truncated gaussian)
+#     cdf_min = norm.cdf(-3)
+#     cdf_max = norm.cdf(3)
+#     z = norm.ppf(cdf_min + q * (cdf_max - cdf_min))
+
+#     # 5. Define the loss function to minimize
+#     def loss(params):
+#         scale, offset = params
+#         return np.sum((snr_quantiles * scale + offset - z)**2)
+    
+#     # 4. Optimize the loss
+#     from scipy.optimize import minimize
+#     res = minimize(loss, x0=[1.0, 0.0], bounds=[(0.1, 10), (-5, 5)])
+#     scale_opt, offset_opt = res.x
+#     return scale_opt, offset_opt
+
 # ==================== #
 def get_snr_correction(
     snr_map: np.ndarray
@@ -388,7 +452,7 @@ def get_snr_correction(
     snr_map_corrected = (snr_map - offset) / scale
     ```
 
-    Alternatively, you can directly use `get_corrected_snr` which does this for you.
+    Alternatively, you can directly use get_corrected_snr which does this for you.
     ```python
     snr_map_corrected = get_corrected_snr(snr_map)
     ```
@@ -1051,8 +1115,6 @@ def get_std_transmission_map(
     )
 
 
-
-
 # --------------------------- #
 # !-- Symmetry Correction --! #
 # --------------------------- #
@@ -1288,7 +1350,8 @@ def get_snr_analysis(
         target_mask=target_mask,
         nanmedstd_switch=nanmedstd_switch,
         interpolation=interpolation,
-        bin_center_func=bin_center_func
+        bin_center_func=bin_center_func,
+        subtract_mean=subtract_mean
     )
     noise_map = get_noise_map(
         stdperpix_map,
