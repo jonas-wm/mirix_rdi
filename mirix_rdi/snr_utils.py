@@ -945,7 +945,8 @@ def get_gaussian_kernel(
 def get_alignment_transmission_map(
     companion_psf:np.ndarray,
     stellar_psf:np.ndarray = None,
-    kernel:np.ndarray|str = None
+    kernel:np.ndarray|str = None,
+    inverse_weights: np.ndarray|None = None
 ) -> np.ndarray:
     """
     Returns the throughput of the alignment step during RDI (necessary whenever you align
@@ -964,6 +965,8 @@ def get_alignment_transmission_map(
     kernel:np.ndarray
         The kernel used for the flux measurement (or SNR estimation). If None, the companion psf
         will be used.
+    inverse_weights : np.ndarray, optional
+        2D array used to weight the image.
 
     Returns
     -------
@@ -984,6 +987,11 @@ def get_alignment_transmission_map(
         stellar_psf = companion_psf
     assert companion_psf.shape == stellar_psf.shape, "Companion PSF and stellar PSF must have the same shape."
 
+    if inverse_weights is None:
+        inverse_weights = np.ones_like(companion_psf)
+    assert inverse_weights.shape == companion_psf.shape, "Inverse weights must have the same shape as the PSFs."
+
+
     # 1. Get the kernel
     if isinstance(kernel, str):
         kernel = _get_kernel(kernel)
@@ -991,8 +999,11 @@ def get_alignment_transmission_map(
         kernel = companion_psf
 
     companion_psf = make_psf_odd(companion_psf)
+    min_inverse_weights = np.min(inverse_weights)
+    inverse_weights = np.clip(make_psf_odd(inverse_weights), min_inverse_weights, np.inf)
     stellar_psf = make_psf_odd(stellar_psf)
     kernel = make_psf_odd(kernel)
+
 
     # 3. Compute autocorrelations:
     A = fftconvolve(stellar_psf, stellar_psf[::-1, ::-1], mode='same')
@@ -1022,8 +1033,9 @@ def get_alignment_transmission_map(
     # gradPs = np.stack([dPs_dx, dPs_dy], axis=0) # shape (2, ny, nx)
 
     # 7. Compute correlations with kernel
-    PcKernel = np.sum(companion_psf * kernel) # shape ()
-    PsKernel = fftconvolve(stellar_psf, kernel[::-1, ::-1], mode='same')
+    # PcKernel = np.sum(companion_psf * kernel) # shape ()
+    PcKernel = fftconvolve(1/inverse_weights, (companion_psf * kernel)[::-1, ::-1], mode='same') # shape (ny, nx)
+    PsKernel = fftconvolve(stellar_psf / inverse_weights, kernel[::-1, ::-1], mode='same')
 
     # 8. Compute the transmission map
     Tr_map1 = PcKernel # shape ()
@@ -1032,8 +1044,8 @@ def get_alignment_transmission_map(
     Ha0_inv_gradB = np.linalg.matmul(Ha0_inv, gradB.reshape(2, -1)).reshape(2, *gradB.shape[1:]) # shape (2, ny, nx)
     #Ha0_inv_gradB_dot_gradPs = np.sum(Ha0_inv_gradB * gradPs, axis=0) # shape (ny, nx)
     #Tr_map2 = fftconvolve(Ha0_inv_gradB_dot_gradPs, kernel[::-1, ::-1], mode='same') # shape (ny, nx)
-    dPs_dx_kernel = fftconvolve(dPs_dx, kernel[::-1, ::-1], mode='same') # shape (ny, nx)
-    dPs_dy_kernel = fftconvolve(dPs_dy, kernel[::-1, ::-1], mode='same') # shape (ny, nx)
+    dPs_dx_kernel = fftconvolve(dPs_dx / inverse_weights, kernel[::-1, ::-1], mode='same') # shape (ny, nx)
+    dPs_dy_kernel = fftconvolve(dPs_dy / inverse_weights, kernel[::-1, ::-1], mode='same') # shape (ny, nx)
     gradPsKernel = np.stack([dPs_dx_kernel, dPs_dy_kernel], axis=0) # shape (2, ny, nx)
     Tr_map2 = np.sum(Ha0_inv_gradB * gradPsKernel, axis=0) # shape (ny, nx)
 
