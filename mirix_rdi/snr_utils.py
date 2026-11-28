@@ -1058,6 +1058,9 @@ def get_alignment_transmission_map(
     # 10. Convert back to even shape
     Tr_map = make_psf_even(Tr_map)
 
+    # 11. Make sure veryone is positive
+    min_pos_value = np.nanmin(Tr_map[Tr_map > 0])
+    Tr_map = np.clip(Tr_map, min_pos_value, 1)
     return Tr_map
 
 
@@ -1066,8 +1069,9 @@ def get_alignment_transmission_map(
 def get_std_transmission_map(
     image_array2d: np.ndarray,
     psf: np.ndarray|str,
+    detlim_map: float,
+    stdperpix_map: np.ndarray,
     bins: list[np.ndarray]|tuple[float, int] = (1, 1),
-    n_sigmas: float = 5.0,
     symmetric = True
 ):
     """
@@ -1085,8 +1089,15 @@ def get_std_transmission_map(
         The PSF kernel used for the convolution in the SNR calculation. Used for predicting
         PSF dilution and PSF std contribution in annulus.
         Providing filter name is better.
+    detlim_map : float
+        2D array of the detection limit map (which corresponds to the level at which
+        the companion is injected).
     n_sigmas : int, optional
         The number of sigmas for the detection limit. By default 5.
+    symmetric : bool, optional
+        Whether the image is symmetric or not (the script thus injects PSFs on both sides).
+    scale : float, optional
+        Correction applied by `get_corrected_snr`. 
 
     Returns
     -------
@@ -1120,10 +1131,9 @@ def get_std_transmission_map(
 
     companion_inmask_var = np.array(companion_inmask_var)
     _, companion_inmask_var = get_radial_profile_2D(r, companion_inmask_var, image_array2d, pixel2arcsec=1)
-    dilution_factor_squared = np.sum(companion_psf**2)
 
     return np.sqrt(
-        1 - (n_sigmas**2) * (companion_inmask_var / dilution_factor_squared)
+        1 - companion_inmask_var * detlim_map**2 / stdperpix_map**2
     )
 
 
