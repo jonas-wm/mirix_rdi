@@ -946,7 +946,10 @@ def get_alignment_transmission_map(
     companion_psf:np.ndarray,
     stellar_psf:np.ndarray = None,
     kernel:np.ndarray|str = None,
-    inverse_weights: np.ndarray|None = None
+    inverse_weights: np.ndarray|None = None,
+    scaling: bool = True,
+    alignment: bool = True,
+    symmetric: bool = False
 ) -> np.ndarray:
     """
     Returns the throughput of the alignment step during RDI (necessary whenever you align
@@ -967,6 +970,13 @@ def get_alignment_transmission_map(
         will be used.
     inverse_weights : np.ndarray, optional
         2D array used to weight the image.
+    scaling : bool, optional
+        Whether to consider the attenuation of the companion flux due the the reference PSF scaling.
+    alignment : bool, optional
+        Whether to consider the attenuation of the companion flux due to the alignment step.
+    symmetric : bool, optional
+        Whether a symmetrization step is applied to the image after RDI. If True, the this cancels out parts
+        of the attenuation.
 
     Returns
     -------
@@ -1049,11 +1059,30 @@ def get_alignment_transmission_map(
     gradPsKernel = np.stack([dPs_dx_kernel, dPs_dy_kernel], axis=0) # shape (2, ny, nx)
     Tr_map2 = np.sum(Ha0_inv_gradB * gradPsKernel, axis=0) # shape (ny, nx)
 
-    Tr_map = Tr_map1 + Tr_map2 - Tr_map3
+    # 9. Compute constructive mirror term
+    if symmetric:
+        dT_sym = make_psf_odd(get_noise_symcorr_map(
+            make_psf_even(np.ones_like(companion_psf)),
+            kernel=make_psf_even(companion_psf),
+            inverse_weights=make_psf_even(np.sqrt(inverse_weights)),
+        ))**2
+        dT_sym = dT_sym / Tr_map1
 
-    # 9. Normalize
-    #Tr_map /= np.nanmax(Tr_map)
-    Tr_map /= Tr_map1
+    dT_alignment = -Tr_map2/Tr_map1
+    dT_scaling = Tr_map3/Tr_map1
+    
+    if not scaling:
+        dT_scaling = 0
+    if not alignment:
+        dT_alignment = 0
+
+    # 10. Combine
+    if not symmetric:
+        Tr_map = 1 - dT_alignment - dT_scaling
+    else:
+        Tr_map = 1 - 2*dT_scaling + dT_sym
+
+
 
     # 10. Convert back to even shape
     Tr_map = make_psf_even(Tr_map)
