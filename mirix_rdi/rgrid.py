@@ -688,7 +688,9 @@ class RGrid:
         # --------------------- #
         # !-- Fancy Patches --! #
         # --------------------- #
-
+        # get current facecolor
+        facecolor = plt.gcf().get_facecolor()
+        
         xmin, xmax = plt.xlim()
         ymin, ymax = plt.ylim()
         plt.xlim(xmin, xmax)
@@ -719,12 +721,17 @@ class RGrid:
             if xmax >= outer_circle / 1.22 and ymax >= outer_circle / 1.22:
                 ax.spines["top"].set_visible(False)
                 ax.spines["right"].set_visible(False)
+
+            doughnut = Wedge(
+                (0, 0), 2 * circle_outer, 0, 360, width=circle_outer,
+                facecolor=facecolor, edgecolor="none"
+            )
             
         if circle_inner is not None:
             # Draw black circle contour
             circle_inner_patch_face = Circle(
                 (0, 0), circle_inner, fill=True,
-                facecolor='white', edgecolor='none',
+                facecolor=facecolor, edgecolor='none',
                 linewidth=lw,
             )
             circle_inner_patch_edge = Circle(
@@ -748,7 +755,7 @@ class RGrid:
             )
             rectangle_1_face = Rectangle(
                 (-rectangle_width / 2, -rectangle_height / 2), rectangle_width, rectangle_height,
-                facecolor="white", edgecolor="none",
+                facecolor=facecolor, edgecolor="none",
                 angle = fqpm_angle, rotation_point="center",
                 linewidth=lw
             )
@@ -761,15 +768,11 @@ class RGrid:
             )
             rectangle_2_face = Rectangle(
                 (-rectangle_width / 2, -rectangle_height / 2), rectangle_width, rectangle_height,
-                facecolor="white", edgecolor="none",
+                facecolor=facecolor, edgecolor="none",
                 angle = fqpm_angle + 90, rotation_point="center",
                 linewidth=lw
             )
 
-            doughnut = Wedge(
-                (0, 0), 2 * circle_outer, 0, 360, width=circle_outer,
-                facecolor="white", edgecolor="none"
-            )
 
             circle_outer_patch_edge = Circle(
                 (0, 0), circle_outer, fill=False,
@@ -788,7 +791,6 @@ class RGrid:
         plt.xlabel(f"x [{self.unit}]")
         plt.ylabel(f"y [{self.unit}]")
         plt.gca().set_aspect('equal', adjustable='box')
-
 
 
     @staticmethod

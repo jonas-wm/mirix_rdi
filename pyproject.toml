@@ -29,10 +29,8 @@ dependencies = [
     # Personal Libraries
     "oakley",
     "oplanet",
-]
 
-[project.optional-dependencies]
-full = [
+    # JWST specific
     "jwst",
     "stpsf",
     "jwst_backgrounds",
