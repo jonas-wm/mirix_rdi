@@ -2986,10 +2986,14 @@ class JFits:
             fqpm_angle = fqpm_rot_angle_deg,
             pixel2arcsec=self.pixel2arcsec
         )
-        gstar = GStar(self.target)
-        gstar.plot(
-           self.observation_date, rot_angle_rad, radius_arcsec=10, color="black"
-        )
+        try:
+            gstar = GStar(self.target)
+            gstar.plot(
+            self.observation_date, rot_angle_rad, radius_arcsec=10, color="black"
+            )
+        except Exception as e:
+            Message(f"Unable to plot Gaia DR3 stars around {self.target}: {e}", "!")
+            
         RGrid.plot_north_east(
             rot_angle_rad
         )
